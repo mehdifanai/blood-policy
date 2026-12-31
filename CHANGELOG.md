@@ -2,6 +2,14 @@
 
 All notable changes to `blood-policy` are documented in this file.
 
+## [0.9.1] - 2026-12-31
+
+### Changed
+- Removed committed `docs/blood_policy.wasm` from git history going forward and ignored `.blood-db/` and `*.wasm` in `.gitignore` so no compiled binaries live in the source tree.
+- Rebuilt and verified `blood_policy.wasm` fresh from source during GitHub Pages deployment (`_site/blood_policy.wasm`), CI (`$RUNNER_TEMP/blood_policy.wasm`), and Release builds.
+- Unified `.github/workflows/release.yml` into a SHA-pinned two-job release pipeline publishing `linux-x64`, `macos-arm64`, `blood_policy.wasm`, and per-platform `SHA256SUMS` files directly to GitHub Releases.
+- Added standard status badges (`Release`, `Blood 0.0.28`, `CI`, `Blood Scan`, `WASM 0 host imports`, `MIT`) to `README.md` and updated build/prose references to `blood_policy.wasm`.
+
 ## [0.9.0] - 2026-12-31
 
 ### Added

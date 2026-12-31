@@ -25,7 +25,7 @@ Every peer parses the exact same 25-rule policy once, warms up, and evaluates tw
 | `blood_policy.bench_lint_25_rules` | **11.89 µs/iter** | 12.04 µs/iter | 4.4 MiB |
 | `blood_policy.bench_parse_25_rules` | **16.94 µs/iter** | 33.41 µs/iter | 4.6 MiB |
 
-## 3. Zero-Import WebAssembly (`docs/blood_policy.wasm`, `--opt z --lto full`)
+## 3. Zero-Import WebAssembly (`blood_policy.wasm`, `--opt z --lto full`, built fresh in CI/Pages & published on Releases)
 
 - **Artifact size:** `138,463 B` raw (**135.2 KiB**) · `56,900 B` gzip (**55.6 KiB**) · `47,183 B` brotli (**46.1 KiB**)
 - **Host imports:** **`0`** (100% pure deterministic computation — zero WASI, zero JS imports)
@@ -55,5 +55,5 @@ node bench/peer_node.mjs 50000
 python3 bench/peer_py.py 25000
 
 # Zero-import WASM conformance & benchmark
-node bench/bench_wasm.mjs docs/blood_policy.wasm 3000
+node bench/bench_wasm.mjs blood_policy.wasm 3000
 ```

@@ -18,7 +18,7 @@ Thank you for your interest in contributing to `blood-policy`.
    blood check
    blood lint
    blood test --release
-   blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o docs/blood_policy.wasm
-   node bench/bench_wasm.mjs docs/blood_policy.wasm 1000
+   blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o blood_policy.wasm
+   node bench/bench_wasm.mjs blood_policy.wasm 1000
    ```
 5. Open a pull request against `main` with a clear summary of the change and test verification.

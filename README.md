@@ -11,13 +11,22 @@
   Strict default-deny · Explicit <code>forbid</code>-overrides-<code>permit</code> · 4-state fail-closed logic · Static shadowing linter · Randomized <code>pkg/verify</code> security property checks · 0-import WASM.
 </p>
 
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v0.9.1-c81634" alt="Release v0.9.1" /></a>
+  <a href="https://blood-lang.org"><img src="https://img.shields.io/badge/Blood-0.0.28-c81634" alt="Blood 0.0.28" /></a>
+  <a href="https://github.com/mehdifanai/blood-policy/actions/workflows/ci.yml"><img src="https://github.com/mehdifanai/blood-policy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
+  <a href="https://github.com/mehdifanai/blood-policy/actions/workflows/blood-scan.yml"><img src="https://github.com/mehdifanai/blood-policy/actions/workflows/blood-scan.yml/badge.svg?branch=main" alt="Blood Scan" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/WASM-0_host_imports-141312?labelColor=c81634" alt="Zero-import WASM" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-141312" alt="MIT License" /></a>
+</p>
+
 ---
 
 ## Why `blood-policy`?
 
 AI coding agents and multi-tenant services execute high-privilege tool calls (`fs/read_text_file`, `fs/write_text_file`, `terminal/create`). Evaluating authorization rules inside a **zero-capability** Blood library (`caps: []`) guarantees at compile time that the policy engine cannot read files, open sockets, inspect environment variables, or leak secrets—even when evaluating untrusted policies or request contexts.
 
-| Property | `blood-policy` v0.9.0 |
+| Property | `blood-policy` v0.9.1 |
 |---|---|
 | **Host capabilities** | `caps: []` (enforced by Blood compiler; CLI isolated in `examples/`) |
 | **Evaluation semantics** | Deterministic default-deny + explicit `forbid`-overrides-`permit` + 4-state (`True \| False \| Missing \| TypeMismatch`) fail-closed `when` logic |
@@ -130,7 +139,7 @@ blood lint
 blood test --release
 
 # Build zero-import WASM module (exports policy_eval and policy_lint)
-blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o docs/blood_policy.wasm
+blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o blood_policy.wasm
 
 # Build runnable CLI example (isolated host caps in examples/package.blood)
 blood build policy_cli.main --release --opt 3 --lto full -o policy_cli
@@ -139,7 +148,7 @@ blood build policy_cli.main --release --opt 3 --lto full -o policy_cli
 
 ## Documentation & Live Playground
 
-- **Interactive Browser Playground:** [docs/index.html](docs/index.html) (runs `docs/blood_policy.wasm` with `0` host imports)
+- **Interactive Browser Playground:** [Live WASM Playground](https://mehdifanai.github.io/blood-policy/) / [docs/index.html](docs/index.html) (loads `blood_policy.wasm`, built fresh from source in CI/Pages and published on [GitHub Releases](https://github.com/mehdifanai/blood-policy/releases), with `0` host imports)
 - **Architecture & Threat Model:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Benchmarks & Methodology:** [bench/README.md](bench/README.md)
 - **Security Policy:** [SECURITY.md](SECURITY.md)
