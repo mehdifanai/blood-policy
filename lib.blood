@@ -1903,8 +1903,33 @@ fn ensure_no_trailing_json(bytes: [u8]) fails { PolicyError } {
     }
 }
 
+fn assert_no_duplicate_object_keys(obj_cur: std.json.Cursor, src: [u8], scope: str) fails { PolicyError } {
+    let kind = try { obj_cur.kind()? } catch {
+        e => fail .InvalidJson { detail: e.format_in(src) }
+    }
+    if kind != .Object {
+        fail .InvalidJson { detail: "${scope} must be a JSON object" }
+    }
+    let seen: Vec<str> = []
+    let c = obj_cur
+    while true {
+        let next_f = try { c.next_field()? } catch {
+            e => fail .InvalidJson { detail: e.format_in(src) }
+        }
+        let .Some(field) = next_f else { break }
+        let key = try { field.key_str()? } catch {
+            e => fail .InvalidJson { detail: e.format_in(src) }
+        }
+        if seen.contains(key) {
+            fail .InvalidJson { detail: "duplicate JSON key '${key}' in ${scope} (rejected fail-closed)" }
+        }
+        seen.push(move key)
+    }
+}
+
 /// Strictly decodes a `PolicyRequest` JSON object fail-closed:
 /// - Requires non-empty string `principal`, `action`, and `resource`.
+/// - Rejects duplicate JSON keys (after Unicode-escape decoding) at both the top level and inside `context`.
 /// - Rejects fractional/scientific/out-of-range numbers, `null`, arrays, and nested objects inside `context`.
 pub fn decode_request_from_cursor(req_cur: std.json.Cursor, src: [u8]) -> PolicyRequest fails { PolicyError } {
     let root_kind = try { req_cur.kind()? } catch {
@@ -1914,92 +1939,123 @@ pub fn decode_request_from_cursor(req_cur: std.json.Cursor, src: [u8]) -> Policy
         fail .InvalidJson { detail: "request must be a JSON object" }
     }
 
-    let principal = try { req_cur.field("principal")?.as_str()? } catch {
-        e => fail .InvalidJson { detail: "missing or invalid 'principal' string: ${e.format_in(src)}" }
-    }
-    if principal.is_empty() {
-        fail .InvalidJson { detail: "'principal' must be a non-empty string" }
-    }
-
-    let action = try { req_cur.field("action")?.as_str()? } catch {
-        e => fail .InvalidJson { detail: "missing or invalid 'action' string: ${e.format_in(src)}" }
-    }
-    if action.is_empty() {
-        fail .InvalidJson { detail: "'action' must be a non-empty string" }
-    }
-
-    let resource = try { req_cur.field("resource")?.as_str()? } catch {
-        e => fail .InvalidJson { detail: "missing or invalid 'resource' string: ${e.format_in(src)}" }
-    }
-    if resource.is_empty() {
-        fail .InvalidJson { detail: "'resource' must be a non-empty string" }
-    }
-
+    let seen_top: Vec<str> = []
+    let principal = ""
+    let action = ""
+    let resource = ""
+    let has_principal = false
+    let has_action = false
+    let has_resource = false
     let context: Vec<ContextEntry> = []
-    let maybe_ctx = try { req_cur.opt_field("context")? } catch {
-        e => fail .InvalidJson { detail: e.format_in(src) }
-    }
-    if maybe_ctx is .Some(ctx_cur) {
-        let ctx_kind = try { ctx_cur.kind()? } catch {
+
+    let rc = req_cur
+    while true {
+        let next_top = try { rc.next_field()? } catch {
             e => fail .InvalidJson { detail: e.format_in(src) }
         }
-        if ctx_kind != .Object {
-            fail .InvalidJson { detail: "'context' must be a JSON object" }
+        let .Some(top_field) = next_top else { break }
+        let top_key = try { top_field.key_str()? } catch {
+            e => fail .InvalidJson { detail: e.format_in(src) }
         }
-        let c = ctx_cur
-        while true {
-            let next_f = try { c.next_field()? } catch {
+        if seen_top.contains(top_key) {
+            fail .InvalidJson { detail: "duplicate JSON key '${top_key}' in request (rejected fail-closed)" }
+        }
+        seen_top.push(top_key.clone())
+
+        if top_key == "principal" {
+            principal = try { top_field.value.as_str()? } catch {
+                e => fail .InvalidJson { detail: "invalid 'principal' string: ${e.format_in(src)}" }
+            }
+            has_principal = true
+        } else if top_key == "action" {
+            action = try { top_field.value.as_str()? } catch {
+                e => fail .InvalidJson { detail: "invalid 'action' string: ${e.format_in(src)}" }
+            }
+            has_action = true
+        } else if top_key == "resource" {
+            resource = try { top_field.value.as_str()? } catch {
+                e => fail .InvalidJson { detail: "invalid 'resource' string: ${e.format_in(src)}" }
+            }
+            has_resource = true
+        } else if top_key == "context" {
+            let ctx_cur = top_field.value
+            let ctx_kind = try { ctx_cur.kind()? } catch {
                 e => fail .InvalidJson { detail: e.format_in(src) }
             }
-            let .Some(field) = next_f else { break }
-            let key = try { field.key_str()? } catch {
-                e => fail .InvalidJson { detail: e.format_in(src) }
+            if ctx_kind != .Object {
+                fail .InvalidJson { detail: "'context' must be a JSON object" }
             }
-            let vcur = field.value
-            let k = try { vcur.kind()? } catch {
-                e => fail .InvalidJson { detail: e.format_in(src) }
-            }
-            match k {
-                .Str => {
-                    let s = try { vcur.as_str()? } catch {
-                        e => fail .InvalidJson { detail: e.format_in(src) }
-                    }
-                    context.push(ContextEntry { key, value: .Str { val: s } })
+            let seen_ctx: Vec<str> = []
+            let c = ctx_cur
+            while true {
+                let next_f = try { c.next_field()? } catch {
+                    e => fail .InvalidJson { detail: e.format_in(src) }
                 }
-                .Bool => {
-                    let b = try { vcur.as_bool()? } catch {
-                        e => fail .InvalidJson { detail: e.format_in(src) }
-                    }
-                    context.push(ContextEntry { key, value: .Bool { val: b } })
+                let .Some(field) = next_f else { break }
+                let key = try { field.key_str()? } catch {
+                    e => fail .InvalidJson { detail: e.format_in(src) }
                 }
-                .Number => {
-                    // Fail closed on fractional/scientific/out-of-range numbers (never silently drop or truncate).
-                    let raw = try { vcur.raw()? } catch {
-                        e => fail .InvalidJson { detail: e.format_in(src) }
-                    }
-                    let is_exact_int = raw.len() > 0u64
-                    let ri: u64 = 0u64
-                    while ri < raw.len() {
-                        let rb = raw[ri]
-                        if rb == 46u8 || rb == 101u8 || rb == 69u8 {
-                            is_exact_int = false
-                            break
+                if seen_ctx.contains(key) {
+                    fail .InvalidJson { detail: "duplicate JSON key '${key}' in request.context (rejected fail-closed)" }
+                }
+                seen_ctx.push(key.clone())
+
+                let vcur = field.value
+                let k = try { vcur.kind()? } catch {
+                    e => fail .InvalidJson { detail: e.format_in(src) }
+                }
+                match k {
+                    .Str => {
+                        let s = try { vcur.as_str()? } catch {
+                            e => fail .InvalidJson { detail: e.format_in(src) }
                         }
-                        ri += 1u64
+                        context.push(ContextEntry { key, value: .Str { val: s } })
                     }
-                    if !is_exact_int {
-                        fail .InvalidJson { detail: "context attribute '${key}' must be an exact 64-bit integer (fractional/scientific numbers rejected fail-closed)" }
+                    .Bool => {
+                        let b = try { vcur.as_bool()? } catch {
+                            e => fail .InvalidJson { detail: e.format_in(src) }
+                        }
+                        context.push(ContextEntry { key, value: .Bool { val: b } })
                     }
-                    let num = try { vcur.as_i64()? } catch {
-                        _ => fail .InvalidJson { detail: "context attribute '${key}' integer is out of 64-bit range (rejected fail-closed)" }
+                    .Number => {
+                        // Fail closed on fractional/scientific/out-of-range numbers (never silently drop or truncate).
+                        let raw = try { vcur.raw()? } catch {
+                            e => fail .InvalidJson { detail: e.format_in(src) }
+                        }
+                        let is_exact_int = raw.len() > 0u64
+                        let ri: u64 = 0u64
+                        while ri < raw.len() {
+                            let rb = raw[ri]
+                            if rb == 46u8 || rb == 101u8 || rb == 69u8 {
+                                is_exact_int = false
+                                break
+                            }
+                            ri += 1u64
+                        }
+                        if !is_exact_int {
+                            fail .InvalidJson { detail: "context attribute '${key}' must be an exact 64-bit integer (fractional/scientific numbers rejected fail-closed)" }
+                        }
+                        let num = try { vcur.as_i64()? } catch {
+                            _ => fail .InvalidJson { detail: "context attribute '${key}' integer is out of 64-bit range (rejected fail-closed)" }
+                        }
+                        context.push(ContextEntry { key, value: .Int { val: num } })
                     }
-                    context.push(ContextEntry { key, value: .Int { val: num } })
+                    .Null => fail .InvalidJson { detail: "context attribute '${key}' must not be null (rejected fail-closed)" }
+                    .Array => fail .InvalidJson { detail: "context attribute '${key}' must not be an array (rejected fail-closed)" }
+                    .Object => fail .InvalidJson { detail: "context attribute '${key}' must not be a nested object (rejected fail-closed)" }
                 }
-                .Null => fail .InvalidJson { detail: "context attribute '${key}' must not be null (rejected fail-closed)" }
-                .Array => fail .InvalidJson { detail: "context attribute '${key}' must not be an array (rejected fail-closed)" }
-                .Object => fail .InvalidJson { detail: "context attribute '${key}' must not be a nested object (rejected fail-closed)" }
             }
         }
+    }
+
+    if !has_principal || principal.is_empty() {
+        fail .InvalidJson { detail: "'principal' must be a non-empty string" }
+    }
+    if !has_action || action.is_empty() {
+        fail .InvalidJson { detail: "'action' must be a non-empty string" }
+    }
+    if !has_resource || resource.is_empty() {
+        fail .InvalidJson { detail: "'resource' must be a non-empty string" }
     }
 
     PolicyRequest { principal, action, resource, context }
@@ -2013,9 +2069,12 @@ pub fn decode_request_json(json_text: str) -> PolicyRequest fails { PolicyError 
 }
 
 /// Evaluates JSON payload `{"policy": "...", "request": {"principal": "...", "action": "...", "resource": "...", "context": {...}}}`.
-pub fn eval_policy_json_bytes(input: [u8], mut out: std.bytes.Bytes) {
+/// Writes JSON report/error into `out` and returns `true` ONLY when evaluation succeeded with `Allow` (fail-closed `false` on `Deny` or error).
+pub fn eval_policy_json_bytes_allowed(input: [u8], mut out: std.bytes.Bytes) -> bool {
     let ok_root = try {
         ensure_no_trailing_json(input)?
+        let root_cur = std.json.Cursor.new(input)
+        assert_no_duplicate_object_keys(root_cur, input, "payload")?
         true
     } catch {
         PolicyError.InvalidJson { detail } => {
@@ -2032,43 +2091,50 @@ pub fn eval_policy_json_bytes(input: [u8], mut out: std.bytes.Bytes) {
         }
     }
     if !ok_root {
-        return
+        return false
     }
     let cur = std.json.Cursor.new(input)
     let policy_src = try { cur.field("policy")?.as_str()? } catch {
         e => {
             encode_error_json("json", 1u64, 1u64, "missing or invalid 'policy' string: ${e.format_in(input)}", mut out)
-            return
+            return false
         }
     }
     let req_cur = try { cur.field("request")? } catch {
         e => {
             encode_error_json("json", 1u64, 1u64, "missing or invalid 'request' object: ${e.format_in(input)}", mut out)
-            return
+            return false
         }
     }
     let req = try { decode_request_from_cursor(req_cur, input)? } catch {
         PolicyError.InvalidJson { detail } => {
             encode_error_json("json", 1u64, 1u64, detail, mut out)
-            return
+            return false
         }
         PolicyError.Parse { line, column, message } => {
             encode_error_json("parse", line, column, message, mut out)
-            return
+            return false
         }
         PolicyError.ContextResolutionDenied { key } => {
             encode_error_json("context", 1u64, 1u64, "context resolution denied: ${key}", mut out)
-            return
+            return false
         }
     }
     let policy = try { parse_policy(policy_src)? } catch {
         PolicyParseError { line, column, message } => {
             encode_error_json("parse", line, column, message, mut out)
-            return
+            return false
         }
     }
     let report = evaluate_policy(policy, req)
+    let allowed = report.effect == .Allow
     encode_decision_report_json(report, mut out)
+    allowed
+}
+
+/// Evaluates JSON payload `{"policy": "...", "request": {"principal": "...", "action": "...", "resource": "...", "context": {...}}}`.
+pub fn eval_policy_json_bytes(input: [u8], mut out: std.bytes.Bytes) {
+    let _ = eval_policy_json_bytes_allowed(input, mut out)
 }
 
 /// Lints either raw policy DSL text or JSON `{"policy": "..."}`.
@@ -2083,6 +2149,8 @@ pub fn lint_policy_json_bytes(input: [u8], mut out: std.bytes.Bytes) {
     let policy_src = if trimmed.starts_with("{") {
         let ok_root = try {
             ensure_no_trailing_json(input)?
+            let root_cur = std.json.Cursor.new(input)
+            assert_no_duplicate_object_keys(root_cur, input, "lint payload")?
             true
         } catch {
             PolicyError.InvalidJson { detail } => {

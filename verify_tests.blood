@@ -982,3 +982,79 @@ test "regression: tightened blood-acp terminal cwd rejects /workspace-evil and /
     assert rep_trav.effect == .Deny
     assert rep_trav.matched_forbids.len() == 1u64 && rep_trav.matched_forbids[0u64] == "forbid-terminal-cwd-traversal"
 }
+
+test "regression: duplicate JSON keys (including Unicode escapes) fail closed across request, context, eval, and lint" {
+    // 1. Duplicate key in context: {"risk_score": 10, "risk_score": 95}
+    let dup_ctx = try {
+        let _ = decode_request_json("{\"principal\":\"agent:coder\",\"action\":\"fs/read_text_file\",\"resource\":\"/workspace/lib.blood\",\"context\":{\"risk_score\":10,\"risk_score\":95}}")?
+        false
+    } catch {
+        PolicyError.InvalidJson { detail } => detail.contains("duplicate JSON key 'risk_score'")
+        PolicyError.Parse { .. } | PolicyError.ContextResolutionDenied { .. } => false
+    }
+    assert dup_ctx
+
+    // 2. Unicode-escaped duplicate key in context: risk_score vs risk\u005fscore
+    let dup_ctx_esc = try {
+        let _ = decode_request_json("{\"principal\":\"agent:coder\",\"action\":\"fs/read_text_file\",\"resource\":\"/workspace/lib.blood\",\"context\":{\"risk_score\":10,\"risk\\u005fscore\":95}}")?
+        false
+    } catch {
+        PolicyError.InvalidJson { detail } => detail.contains("duplicate JSON key 'risk_score'")
+        PolicyError.Parse { .. } | PolicyError.ContextResolutionDenied { .. } => false
+    }
+    assert dup_ctx_esc
+
+    // 3. Duplicate top-level key in request: resource twice
+    let dup_top = try {
+        let _ = decode_request_json("{\"principal\":\"agent:coder\",\"action\":\"fs/read_text_file\",\"resource\":\"/workspace/lib.blood\",\"resource\":\"/workspace/.env\"}")?
+        false
+    } catch {
+        PolicyError.InvalidJson { detail } => detail.contains("duplicate JSON key 'resource'")
+        PolicyError.Parse { .. } | PolicyError.ContextResolutionDenied { .. } => false
+    }
+    assert dup_top
+
+    // 4. Unicode-escaped duplicate top-level key: \u0072esource + resource
+    let dup_top_esc = try {
+        let _ = decode_request_json("{\"principal\":\"agent:coder\",\"action\":\"fs/read_text_file\",\"\\u0072esource\":\"/workspace/lib.blood\",\"resource\":\"/workspace/.env\"}")?
+        false
+    } catch {
+        PolicyError.InvalidJson { detail } => detail.contains("duplicate JSON key 'resource'")
+        PolicyError.Parse { .. } | PolicyError.ContextResolutionDenied { .. } => false
+    }
+    assert dup_top_esc
+
+    // 5. Duplicate top-level "policy" key in eval_policy_json_bytes_allowed -> returns false & ok:false
+    let out_dup_pol = std.bytes.Bytes.new()
+    let allowed_dup_pol = eval_policy_json_bytes_allowed(
+        "{\"policy\":\"@id(\\\"p\\\") permit (principal == \\\"*\\\", action == \\\"*\\\", resource == \\\"*\\\");\",\"policy\":\"@id(\\\"f\\\") forbid (principal == \\\"*\\\", action == \\\"*\\\", resource == \\\"*\\\");\",\"request\":{\"principal\":\"a\",\"action\":\"b\",\"resource\":\"c\"}}",
+        mut out_dup_pol,
+    )
+    assert !allowed_dup_pol
+    let s_dup_pol = out_dup_pol.to_str()?
+    assert s_dup_pol.contains("\"ok\":false") && s_dup_pol.contains("duplicate JSON key 'policy'")
+
+    // 6. Duplicate top-level "policy" key in lint_policy_json_bytes -> ok:false
+    let out_dup_lint = std.bytes.Bytes.new()
+    lint_policy_json_bytes(
+        "{\"policy\":\"@id(\\\"p\\\") permit (principal == \\\"a\\\", action == \\\"b\\\", resource == \\\"c\\\");\",\"\\u0070olicy\":\"\"}",
+        mut out_dup_lint,
+    )
+    let s_dup_lint = out_dup_lint.to_str()?
+    assert s_dup_lint.contains("\"ok\":false") && s_dup_lint.contains("duplicate JSON key 'policy'")
+
+    // 7. eval_policy_json_bytes_allowed returns true on Allow and false on Deny
+    let out_ok = std.bytes.Bytes.new()
+    let ok_allow = eval_policy_json_bytes_allowed(
+        "{\"policy\":\"@id(\\\"p\\\") permit (principal == \\\"agent:*\\\", action == \\\"fs/read_text_file\\\", resource == \\\"/workspace/**\\\");\",\"request\":{\"principal\":\"agent:1\",\"action\":\"fs/read_text_file\",\"resource\":\"/workspace/a.blood\"}}",
+        mut out_ok,
+    )
+    assert ok_allow && out_ok.to_str()?.contains("\"effect\":\"Allow\"")
+
+    let out_deny = std.bytes.Bytes.new()
+    let ok_deny = eval_policy_json_bytes_allowed(
+        "{\"policy\":\"@id(\\\"p\\\") permit (principal == \\\"agent:*\\\", action == \\\"fs/read_text_file\\\", resource == \\\"/workspace/**\\\");\",\"request\":{\"principal\":\"agent:1\",\"action\":\"fs/read_text_file\",\"resource\":\"/etc/passwd\"}}",
+        mut out_deny,
+    )
+    assert !ok_deny && out_deny.to_str()?.contains("\"effect\":\"Deny\"")
+}

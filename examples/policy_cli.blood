@@ -26,10 +26,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, blood_policy.PolicyP
         if cmd == "eval-stdin" {
             let input_bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
             let out = std.bytes.Bytes.with_capacity(512u64)
-            blood_policy.eval_policy_json_bytes(input_bytes.view_of(), mut out)
+            let allowed = blood_policy.eval_policy_json_bytes_allowed(input_bytes.view_of(), mut out)
             out.push_byte(10u8)
             std.sys.Stdio.write_out(out.view_of())?
-            return 0u8
+            return if allowed { 0u8 } else { 1u8 }
         }
         if cmd == "eval" {
             if args.len() < 3u64 {
