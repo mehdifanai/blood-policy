@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="blood-policy v0.9.0 25-rule agent firewall benchmarks on Windows x64">
+  <title>blood-policy v0.9.0 Benchmarks (Windows x64)</title>
+  <rect x="0" y="0" width="960" height="540" rx="10" fill="#0e0e0f" stroke="#2c2a28" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="32" y="38" fill="#f4f2ee" font-family="Segoe UI, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">blood-policy v0.9.0 Benchmarks</text>
+  <rect x="688" y="18" width="240" height="26" rx="5" fill="#1d1214" stroke="#dc1f3a" stroke-width="1" />
+  <text x="808" y="35" text-anchor="middle" fill="#ff5c72" font-family="Consolas, Cascadia Code, SF Mono, monospace" font-size="10.8" font-weight="700">46.1 KiB br WASM · 0 imports</text>
+  <line x1="32" y1="54" x2="928" y2="54" stroke="#1f1e1d" stroke-width="1" />
+
+  <!-- Panel A: 25-Rule Throughput -->
+  <text x="32" y="78" fill="#ff5c72" font-family="Consolas, Cascadia Code, SF Mono, monospace" font-size="11.2" font-weight="700">A. 25-RULE AGENT-FIREWALL EVALUATION THROUGHPUT (WINDOWS x64)</text>
+  <text x="928" y="78" text-anchor="end" fill="#a39f96" font-family="Consolas, Cascadia Code, SF Mono, monospace" font-size="10.2">evals/sec · higher is better · pre-parsed AST</text>
+
+  <rect x="32" y="90" width="896" height="196" rx="6" fill="#141312" stroke="#1f1e1d" stroke-width="1" />
+  <text x="48" y="112" fill="#f4f2ee" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="600">Forbid-Override (/workspace/.env) &amp; Allow (/workspace/src/lib.blood)</text>
+  <text x="912" y="112" text-anchor="end" fill="#a39f96" font-family="Consolas, Cascadia Code, SF Mono, monospace" font-size="10.2">0–1.5M evals/s</text>
+  <line x1="48" y1="121" x2="912" y2="121" stroke="#1f1e1d" stroke-width="1" />
+
+  <!-- Gridlines (x=220 to x=740 => width 520 for 1.5M) -->
+  <line x1="220" y1="128" x2="220" y2="256" stroke="#2c2a28" stroke-width="1" />
+  <text x="220" y="272" text-anchor="start" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="9.8">0</text>
+  <line x1="393.3" y1="128" x2="393.3" y2="256" stroke="#252321" stroke-width="1" stroke-dasharray="2 3" />
+  <text x="393.3" y="272" text-anchor="middle" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="9.8">500k</text>
+  <line x1="566.7" y1="128" x2="566.7" y2="256" stroke="#252321" stroke-width="1" stroke-dasharray="2 3" />
+  <text x="566.7" y="272" text-anchor="middle" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="9.8">1.0M</text>
+  <line x1="740" y1="128" x2="740" y2="256" stroke="#252321" stroke-width="1" />
+  <text x="740" y="272" text-anchor="end" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="9.8">1.5M</text>
+
+  <!-- Row 1: Blood Native Forbid-Override (1,324,507 / 1.5M * 520 = 459.2) -->
+  <rect x="38" y="131" width="884" height="28" rx="3" fill="#1d1214" />
+  <text x="48" y="149" fill="#f4f2ee" font-family="Consolas, Cascadia Code, monospace" font-size="11.2" font-weight="700">Blood Native (Forbid)</text>
+  <rect x="220" y="138" width="520" height="14" rx="2" fill="#1c1b1a" />
+  <rect x="220" y="138" width="459.2" height="14" rx="2" fill="#ff2e4c" />
+  <text x="854" y="149" text-anchor="end" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.2" font-weight="700">1,324,507 /s</text>
+  <rect x="862" y="136.5" width="50" height="17" rx="3" fill="#2a1217" stroke="#4c1c25" stroke-width="0.75" />
+  <text x="887" y="148.5" text-anchor="middle" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="10" font-weight="700">0.75 µs</text>
+
+  <!-- Row 2: Blood Native Allow (1,215,102 / 1.5M * 520 = 421.2) -->
+  <rect x="38" y="162" width="884" height="28" rx="3" fill="#1d1214" />
+  <text x="48" y="180" fill="#f4f2ee" font-family="Consolas, Cascadia Code, monospace" font-size="11.2" font-weight="700">Blood Native (Allow)</text>
+  <rect x="220" y="169" width="520" height="14" rx="2" fill="#1c1b1a" />
+  <rect x="220" y="169" width="421.2" height="14" rx="2" fill="#e11d48" />
+  <text x="854" y="180" text-anchor="end" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.2" font-weight="700">1,215,102 /s</text>
+  <rect x="862" y="167.5" width="50" height="17" rx="3" fill="#2a1217" stroke="#4c1c25" stroke-width="0.75" />
+  <text x="887" y="179.5" text-anchor="middle" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="10" font-weight="700">0.82 µs</text>
+
+  <!-- Row 3: Node.js Peer (393,350 Forbid / 357,943 Allow) -->
+  <text x="48" y="211" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.2">Node.js v24 (Forbid)</text>
+  <rect x="220" y="200" width="520" height="14" rx="2" fill="#1c1b1a" />
+  <rect x="220" y="200" width="136.4" height="14" rx="2" fill="#64748b" />
+  <text x="854" y="211" text-anchor="end" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.2">393,350 /s</text>
+  <rect x="862" y="198.5" width="50" height="17" rx="3" fill="#1c1b1a" stroke="#2c2a28" stroke-width="0.75" />
+  <text x="887" y="210.5" text-anchor="middle" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="10">3.37×</text>
+
+  <text x="48" y="236" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.2">Node.js v24 (Allow)</text>
+  <rect x="220" y="225" width="520" height="14" rx="2" fill="#1c1b1a" />
+  <rect x="220" y="225" width="124.1" height="14" rx="2" fill="#526072" />
+  <text x="854" y="236" text-anchor="end" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.2">357,943 /s</text>
+  <rect x="862" y="223.5" width="50" height="17" rx="3" fill="#1c1b1a" stroke="#2c2a28" stroke-width="0.75" />
+  <text x="887" y="235.5" text-anchor="middle" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="10">3.39×</text>
+
+  <!-- Row 4: Python Peer (60,505 Forbid) -->
+  <text x="48" y="256" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="11.2">Python 3.15 (Forbid)</text>
+  <rect x="220" y="245" width="520" height="12" rx="2" fill="#1c1b1a" />
+  <rect x="220" y="245" width="21.0" height="12" rx="2" fill="#3f4652" />
+  <text x="854" y="256" text-anchor="end" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="11.2">60,505 /s</text>
+  <rect x="862" y="243.5" width="50" height="17" rx="3" fill="#1c1b1a" stroke="#2c2a28" stroke-width="0.75" />
+  <text x="887" y="255.5" text-anchor="middle" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="10">21.9×</text>
+
+  <!-- Panel B: Left = blood bench (-O3) | Right = Zero-Import WASM -->
+  <text x="32" y="312" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.2" font-weight="700">B. BLOOD BENCH (-O3, PEAK 4.4 MiB RSS)</text>
+  <text x="488" y="312" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.2" font-weight="700">C. ZERO-IMPORT WASM (END-TO-END JSON + PARSE)</text>
+
+  <!-- Left Card -->
+  <rect x="32" y="324" width="440" height="170" rx="6" fill="#141312" stroke="#1f1e1d" stroke-width="1" />
+  <text x="48" y="352" fill="#f4f2ee" font-family="Consolas, Cascadia Code, monospace" font-size="11">bench_eval_forbid_override_25</text>
+  <text x="456" y="352" text-anchor="end" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.5" font-weight="700">739.3 ns</text>
+  <line x1="48" y1="364" x2="456" y2="364" stroke="#1f1e1d" stroke-width="1" />
+
+  <text x="48" y="388" fill="#f4f2ee" font-family="Consolas, Cascadia Code, monospace" font-size="11">bench_eval_allow_25_rules</text>
+  <text x="456" y="388" text-anchor="end" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.5" font-weight="700">778.3 ns</text>
+  <line x1="48" y1="400" x2="456" y2="400" stroke="#1f1e1d" stroke-width="1" />
+
+  <text x="48" y="424" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11">bench_lint_25_rules</text>
+  <text x="456" y="424" text-anchor="end" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.5">11.89 µs</text>
+  <line x1="48" y1="436" x2="456" y2="436" stroke="#1f1e1d" stroke-width="1" />
+
+  <text x="48" y="460" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11">bench_parse_25_rules</text>
+  <text x="456" y="460" text-anchor="end" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.5">16.94 µs</text>
+  <text x="48" y="482" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="9.8">caps: [] · 33/33 tests · 2,250 pkg/verify trials</text>
+
+  <!-- Right Card -->
+  <rect x="488" y="324" width="440" height="170" rx="6" fill="#141312" stroke="#1f1e1d" stroke-width="1" />
+  <text x="504" y="352" fill="#f4f2ee" font-family="Consolas, Cascadia Code, monospace" font-size="11">Cold start (compile + first eval)</text>
+  <text x="912" y="352" text-anchor="end" fill="#6cd49c" font-family="Consolas, Cascadia Code, monospace" font-size="11.5" font-weight="700">0.51 ms p50</text>
+  <line x1="504" y1="364" x2="912" y2="364" stroke="#1f1e1d" stroke-width="1" />
+
+  <text x="504" y="388" fill="#f4f2ee" font-family="Consolas, Cascadia Code, monospace" font-size="11">policy_eval (Forbid-Override)</text>
+  <text x="912" y="388" text-anchor="end" fill="#ff5c72" font-family="Consolas, Cascadia Code, monospace" font-size="11.5" font-weight="700">50.7 µs p50</text>
+  <line x1="504" y1="400" x2="912" y2="400" stroke="#1f1e1d" stroke-width="1" />
+
+  <text x="504" y="424" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11">policy_eval (Allow)</text>
+  <text x="912" y="424" text-anchor="end" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.5">51.4 µs p50</text>
+  <line x1="504" y1="436" x2="912" y2="436" stroke="#1f1e1d" stroke-width="1" />
+
+  <text x="504" y="460" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11">policy_lint (25-rule analysis)</text>
+  <text x="912" y="460" text-anchor="end" fill="#d4d0c8" font-family="Consolas, Cascadia Code, monospace" font-size="11.5">62.8 µs p50</text>
+  <text x="504" y="482" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="9.8">135.2 KiB raw · 55.6 KiB gzip · 46.1 KiB brotli</text>
+
+  <!-- Footer -->
+  <line x1="32" y1="506" x2="928" y2="506" stroke="#1f1e1d" stroke-width="1" />
+  <text x="480" y="526" text-anchor="middle" fill="#a39f96" font-family="Consolas, Cascadia Code, monospace" font-size="10.2">Blood v0.0.28 · caps: [] · Fair peers: Node v24.24.0 &amp; Python 3.15.3 · Full details in bench/README.md</text>
+</svg>

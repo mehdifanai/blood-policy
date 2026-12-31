@@ -1,0 +1,134 @@
+namespace policy_cli
+
+/// Runnable CLI & native benchmark driver for `blood-policy` v0.9.0.
+///
+/// Build from package root:
+///   blood build --release --opt 3 --lto full -o policy_cli examples/policy_cli.blood
+///
+/// Usage:
+///   policy_cli eval <policy.cedar> <request.json>
+///   policy_cli eval-stdin
+///   policy_cli lint <policy.cedar>
+///   policy_cli preset
+///   policy_cli bench [iterations]
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, blood_policy.PolicyParseError, blood_policy.PolicyError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0u64 {
+            std.sys.Stdio.write_out("blood-policy v0.9.0 CLI\nUsage:\n  policy_cli eval <policy_file> <request_json_file>\n  policy_cli eval-stdin\n  policy_cli lint <policy_file>\n  policy_cli preset\n  policy_cli bench [iterations]\n")?
+            return 0u8
+        }
+        let cmd = args[0u64]
+        if cmd == "preset" {
+            std.sys.Stdio.write_out(blood_policy.blood_acp_firewall_preset_source())?
+            return 0u8
+        }
+        if cmd == "eval-stdin" {
+            let input_bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+            let out = std.bytes.Bytes.with_capacity(512u64)
+            blood_policy.eval_policy_json_bytes(input_bytes.view_of(), mut out)
+            out.push_byte(10u8)
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0u8
+        }
+        if cmd == "eval" {
+            if args.len() < 3u64 {
+                std.sys.Stdio.eprintln("usage: policy_cli eval <policy_file> <request_json_file>")
+                return 2u8
+            }
+            let pol_src = std.sys.Fs.read_text(args[1u64])?
+            let req_src = std.sys.Fs.read_text(args[2u64])?
+            let pol = blood_policy.parse_policy(pol_src)?
+            let req = blood_policy.decode_request_json(req_src)?
+            let report = blood_policy.evaluate_policy(pol, req)
+            let out = std.bytes.Bytes.with_capacity(256u64)
+            blood_policy.encode_decision_report_json(report, mut out)
+            out.push_byte(10u8)
+            std.sys.Stdio.write_out(out.view_of())?
+            return match report.effect {
+                .Allow => 0u8
+                .Deny => 1u8
+            }
+        }
+        if cmd == "lint" {
+            if args.len() < 2u64 {
+                std.sys.Stdio.eprintln("usage: policy_cli lint <policy_file>")
+                return 2u8
+            }
+            let pol_src = std.sys.Fs.read_text(args[1u64])?
+            let pol = blood_policy.parse_policy(pol_src)?
+            let report = blood_policy.lint_policy(pol)
+            let out = std.bytes.Bytes.with_capacity(256u64)
+            blood_policy.encode_lint_report_json(report, mut out)
+            out.push_byte(10u8)
+            std.sys.Stdio.write_out(out.view_of())?
+            return if report.has_errors { 1u8 } else { 0u8 }
+        }
+        if cmd == "bench" {
+            let iters: u64 = if args.len() >= 2u64 {
+                try { std.num.parse_u64(args[1u64])? } catch { std.Malformed { .. } | std.Overflow { .. } => 50000u64 }
+            } else {
+                50000u64
+            }
+            let pol_src = blood_policy.benchmark_25_rule_policy_source()
+            let pol = blood_policy.parse_policy(pol_src)?
+
+            let ctx_allow: Vec<blood_policy.ContextEntry> = []
+            blood_policy.push_str_attr(mut ctx_allow, "env", "dev")
+            blood_policy.push_int_attr(mut ctx_allow, "risk_score", 15i64)
+            blood_policy.push_bool_attr(mut ctx_allow, "readonly", false)
+            blood_policy.push_bool_attr(mut ctx_allow, "untrusted", false)
+            let req_allow = blood_policy.PolicyRequest {
+                principal: "agent:coder",
+                action: "fs/read_text_file",
+                resource: "/workspace/src/lib.blood",
+                context: ctx_allow,
+            }
+
+            let ctx_forbid: Vec<blood_policy.ContextEntry> = []
+            blood_policy.push_str_attr(mut ctx_forbid, "env", "dev")
+            blood_policy.push_int_attr(mut ctx_forbid, "risk_score", 10i64)
+            blood_policy.push_bool_attr(mut ctx_forbid, "untrusted", false)
+            let req_forbid = blood_policy.PolicyRequest {
+                principal: "agent:coder",
+                action: "fs/read_text_file",
+                resource: "/workspace/.env",
+                context: ctx_forbid,
+            }
+
+            // Warmup
+            let w: u64 = 0u64
+            while w < 2000u64 {
+                let _ = blood_policy.evaluate_policy(pol, req_allow)
+                let _ = blood_policy.evaluate_policy(pol, req_forbid)
+                w += 1u64
+            }
+
+            let t0 = std.perf.now_ns()
+            let allow_hits: u64 = 0u64
+            let i: u64 = 0u64
+            while i < iters {
+                let rep = blood_policy.evaluate_policy(pol, req_allow)
+                if rep.effect == .Allow { allow_hits += 1u64 }
+                i += 1u64
+            }
+            let allow_ns = std.perf.now_ns() - t0
+
+            let t1 = std.perf.now_ns()
+            let forbid_hits: u64 = 0u64
+            let j: u64 = 0u64
+            while j < iters {
+                let rep = blood_policy.evaluate_policy(pol, req_forbid)
+                if rep.effect == .Deny { forbid_hits += 1u64 }
+                j += 1u64
+            }
+            let forbid_ns = std.perf.now_ns() - t1
+
+            let out = "{\"engine\":\"blood-native\",\"rules\":${pol.rules.len()},\"iterations\":${iters},\"allow_hits\":${allow_hits},\"allow_total_ns\":${allow_ns},\"forbid_hits\":${forbid_hits},\"forbid_total_ns\":${forbid_ns}}\n"
+            std.sys.Stdio.write_out(out)?
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("unknown command: ${cmd}")
+        2u8
+    }
+}

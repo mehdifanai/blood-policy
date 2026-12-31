@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>blood-policy — Declarative Policy-as-Code &amp; Agent Tool Firewall in Blood</title>
+  <meta name="description" content="Pure-Blood zero-capability (caps: []) Cedar-inspired Policy-as-Code and AI agent tool-firewall engine with randomized pkg/verify security property checks, static shadowing linter, and 0-import WebAssembly playground." />
+  <meta property="og:title" content="blood-policy v0.9.0 — Zero-Capability Policy Engine &amp; Verified WASM Playground" />
+  <meta property="og:description" content="Pure-Blood (caps: []) policy evaluator: 739 ns/iter native (1.32M evals/s), 6 randomized pkg/verify security property checks (2,250 trials), static conflict linter, and 46.1 KiB brotli 0-import WASM." />
+  <meta property="og:image" content="https://mehdifanai.github.io/blood-policy/og-card.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-drop" viewBox="0 0 64 64" width="24" height="24" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M 29.86 5.23 A 2.49 2.49 0 0 1 34.14 5.23 L 48.93 30.42 A 19.64 19.64 0 1 1 15.07 30.42 Z M 32 23.5 L 43 27.6 L 43 38.2 C 43 44.6 38.2 49.4 32 51.6 C 25.8 49.4 21 44.6 21 38.2 L 21 27.6 Z"/>
+          <path fill-rule="evenodd" d="M 32 27.4 L 39.2 30.1 L 39.2 37.9 C 39.2 42.3 36.1 45.7 32 47.4 C 27.9 45.7 24.8 42.3 24.8 37.9 L 24.8 30.1 Z M 27.5 37.4 L 30.7 40.6 L 36.9 34.4 L 35.1 32.6 L 30.7 37.0 L 29.3 35.6 Z"/>
+        </svg>
+        <span class="brand-name">blood-policy</span>
+        <span class="badge">v0.9.0 · Blood 0.0.28 · caps: []</span>
+      </div>
+      <nav class="nav" aria-label="Primary">
+        <a href="#playground">Playground</a>
+        <a href="#proofs">Property Checks</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#embed">WASM Embed</a>
+        <a href="https://github.com/mehdifanai/blood-policy" target="_blank" rel="noopener">GitHub</a>
+        <button id="theme-toggle" class="btn-ghost" type="button" aria-label="Toggle color theme">Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="intro">
+      <h1>Declarative Policy-as-Code &amp; AI Agent Tool Firewall in Blood</h1>
+      <p class="lead">
+        Zero-capability (<code>caps: []</code>) Cedar-inspired policy engine with strict default-deny, explicit forbid-overrides-permit semantics (<span class="stamp">739 ns/iter native</span>, <span class="stamp">46.1 KiB br WASM</span>, <span class="stamp">0 host imports</span>), static shadowing linter, algebraic-effect audit traces, and randomized <code>pkg/verify</code> security property checks.
+      </p>
+      <div class="meta-row">
+        <span class="meta-item">Runtime: <strong id="wasm-status">loading blood_policy.wasm…</strong></span>
+        <span class="meta-item">WASM: <strong>135.2 KiB raw · 55.6 KiB gzip · 46.1 KiB br</strong></span>
+        <span class="meta-item">Effects: <strong>PolicyAuditCap · ContextResolverCap</strong></span>
+        <span class="meta-item">Tests: <strong>33/33 Blood (2,250 pkg/verify trials) · 0 lint findings</strong></span>
+      </div>
+      <div class="quickstart-bar">
+        <code id="cli-snippet" class="quickstart-code">blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o docs/blood_policy.wasm</code>
+        <div class="quickstart-actions">
+          <button id="copy-cli-btn" class="btn-ghost" type="button">Copy build</button>
+          <a href="#playground" class="btn-primary btn-anchor">Try Live WASM</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="playground" class="section">
+      <div class="section-head">
+        <h2>Live WASM Policy Evaluator &amp; Linter</h2>
+        <div class="action-group">
+          <button id="eval-btn" class="btn-primary" type="button">Evaluate (policy_eval)</button>
+          <button id="lint-btn" class="btn-ghost" type="button">Lint Policy (policy_lint)</button>
+        </div>
+      </div>
+
+      <p class="section-note">
+        Every evaluation calls <code>policy_eval</code> or <code>policy_lint</code> inside <code>blood_policy.wasm</code> (<code>0</code> host imports) directly in your browser. Edit the declarative policy rules or JSON request below, or switch presets to inspect forbid-overrides, multi-tenant RBAC, and static rule-shadowing diagnostics.
+      </p>
+
+      <div class="presets" role="group" aria-label="Policy and request presets">
+        <button type="button" class="preset active" data-preset="acp_allow">blood-acp: ALLOW /workspace/lib.blood</button>
+        <button type="button" class="preset" data-preset="acp_forbid_env">blood-acp: FORBID /workspace/.env</button>
+        <button type="button" class="preset" data-preset="acp_forbid_rm">blood-acp: FORBID rm -rf</button>
+        <button type="button" class="preset" data-preset="rbac_tenant">Multi-Tenant API RBAC</button>
+        <button type="button" class="preset" data-preset="lint_shadow">Shadowed-Rule Lint Demo</button>
+      </div>
+
+      <div class="split-grid">
+        <div class="pane">
+          <div class="pane-bar">
+            <label for="policy-input">Declarative Policy DSL (editable)</label>
+            <span class="mono-dim" id="policy-bytes">0 bytes</span>
+          </div>
+          <textarea id="policy-input" class="code-box" spellcheck="false" rows="15" aria-label="Declarative policy source"></textarea>
+          <div class="pane-foot">
+            <span>Supports <code>@id</code>, <code>permit</code>, <code>forbid</code>, globs, <code>when { ... }</code></span>
+            <button id="reset-btn" class="btn-link" type="button">Reset preset</button>
+          </div>
+        </div>
+
+        <div class="pane">
+          <div class="pane-bar">
+            <label for="request-input">JSON Request Payload (editable)</label>
+            <span class="mono-dim" id="request-bytes">0 bytes</span>
+          </div>
+          <textarea id="request-input" class="code-box" spellcheck="false" rows="15" aria-label="JSON policy request"></textarea>
+          <div class="pane-foot">
+            <span>Fields: <code>principal</code>, <code>action</code>, <code>resource</code>, <code>context</code></span>
+            <button id="clear-trace-btn" class="btn-link" type="button">Clear trace</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="result-panel" aria-live="polite">
+        <div class="result-head">
+          <div class="result-title">
+            <span class="pill-neutral" id="decision-pill">IDLE</span>
+            <strong id="decision-reason">Click Evaluate or Lint Policy to run blood_policy.wasm.</strong>
+          </div>
+          <span class="mono-dim tabular" id="decision-latency">0 us</span>
+        </div>
+        <div class="result-meta" id="decision-meta">
+          <span>Permits: <strong id="meta-permits">none</strong></span>
+          <span>Forbids: <strong id="meta-forbids">none</strong></span>
+          <span>Rules evaluated: <strong id="meta-rules" class="tabular">0</strong></span>
+        </div>
+        <pre id="raw-output" class="output-pre">{}</pre>
+      </div>
+
+      <div class="ledger">
+        <div class="ledger-head">
+          <span>Decision &amp; Lint Trace</span>
+          <span class="mono-dim tabular" id="trace-count">0 evaluations</span>
+        </div>
+        <div class="table-wrap">
+          <table class="trace-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Decision</th>
+                <th>Request / Mode</th>
+                <th>Matched Permits</th>
+                <th>Matched Forbids</th>
+                <th>Reason</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="trace-body">
+              <tr class="empty-row"><td colspan="7">No evaluations yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="proofs" class="section">
+      <div class="section-head">
+        <h2>Randomized <code>pkg/verify</code> Security Property Checks &amp; Algebraic Effects</h2>
+      </div>
+      <p class="section-note">
+        <code>blood-policy</code> declares <code>caps: []</code> in <code>package.blood</code>, so the Blood compiler statically forbids any filesystem, network, clock, or environment I/O inside the policy engine. Six randomized property checks execute on every <code>blood test</code> run (<code>2,250</code> total trials).
+      </p>
+
+      <div class="table-wrap">
+        <table class="coverage-table">
+          <thead>
+            <tr>
+              <th>Property / Effect</th>
+              <th>Guarantee Verified</th>
+              <th>Scope</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Property"><code>Deny-Overrides Property</code></td>
+              <td data-label="Guarantee">Any matching <code>forbid</code> rule always forces <code>Deny</code>, regardless of how many <code>permit</code> rules match.</td>
+              <td data-label="Scope" class="mono-dim tabular">400 trials · seed 9001</td>
+              <td data-label="Status"><span class="pill-ok">PASSED</span></td>
+            </tr>
+            <tr>
+              <td data-label="Property"><code>Default-Deny Property</code></td>
+              <td data-label="Guarantee">Zero matching <code>permit</code> rules always yields <code>Deny</code> (fail-closed baseline).</td>
+              <td data-label="Scope" class="mono-dim tabular">400 trials · seed 9002</td>
+              <td data-label="Status"><span class="pill-ok">PASSED</span></td>
+            </tr>
+            <tr>
+              <td data-label="Property"><code>Forbid Monotonicity</code></td>
+              <td data-label="Guarantee">Appending any <code>forbid</code> rule to any policy set never flips a <code>Deny</code> into an <code>Allow</code>.</td>
+              <td data-label="Scope" class="mono-dim tabular">400 trials · seed 9003</td>
+              <td data-label="Status"><span class="pill-ok">PASSED</span></td>
+            </tr>
+            <tr>
+              <td data-label="Property"><code>Order Invariance</code></td>
+              <td data-label="Guarantee">Reversing or Fisher-Yates permuting rules always yields the identical <code>Allow | Deny</code> verdict and match counts.</td>
+              <td data-label="Scope" class="mono-dim tabular">400 trials · seed 9004</td>
+              <td data-label="Status"><span class="pill-ok">PASSED</span></td>
+            </tr>
+            <tr>
+              <td data-label="Property"><code>Prefix Isolation &amp; Glob Equivalence</code></td>
+              <td data-label="Guarantee"><code>/workspace/**</code> never matches <code>/workspace-evil/...</code>; zero-alloc fast paths equal full ReDoS-proof DP matcher.</td>
+              <td data-label="Scope" class="mono-dim tabular">650 trials · seeds 9005–9006</td>
+              <td data-label="Status"><span class="pill-ok">PASSED</span></td>
+            </tr>
+            <tr>
+              <td data-label="Effect"><code>PolicyAuditCap</code> &amp; <code>ContextResolverCap</code></td>
+              <td data-label="Guarantee">Compile-time algebraic effects with <code>InMemoryPolicyAuditCap</code> (zero host I/O) and fail-closed <code>DeniedExternalContextCap</code>.</td>
+              <td data-label="Scope" class="mono-dim">caps: [] enforced</td>
+              <td data-label="Status"><span class="pill-ok">VERIFIED</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section">
+      <div class="section-head">
+        <h2>Measured Benchmarks (25-Rule Agent Firewall)</h2>
+        <button id="bench-btn" class="btn-primary" type="button">Run Live Browser Benchmark</button>
+      </div>
+      <p class="section-note" id="bench-note">
+        Fair apples-to-apples comparison on Windows x64 against Node.js v24.24.0 and Python 3.15.3 evaluating the identical 25-rule policy with identical Kleene tri-state logic, glob fast paths, and ReDoS-proof DP fallback. Click to benchmark live <code>blood_policy.wasm</code> in this tab. <a href="https://github.com/mehdifanai/blood-policy/blob/main/bench/README.md" target="_blank" rel="noopener">Full methodology &rarr;</a>
+      </p>
+
+      <div class="bench-strip">
+        <div class="bench-stat">
+          <span class="bench-val tabular">739.3 <em>ns</em></span>
+          <span class="bench-lbl">blood bench Forbid-Override (4.4 MiB RSS)</span>
+        </div>
+        <div class="bench-stat">
+          <span class="bench-val tabular">1.32 <em>M/s</em></span>
+          <span class="bench-lbl">Native Blood (3.4× Node · 22–23× Python)</span>
+        </div>
+        <div class="bench-stat">
+          <span class="bench-val tabular">46.1 <em>KiB</em></span>
+          <span class="bench-lbl">Brotli WASM (135.2 KiB raw · 0 imports)</span>
+        </div>
+        <div class="bench-stat">
+          <span class="bench-val tabular">0.51 <em>ms</em></span>
+          <span class="bench-lbl">WASM cold start (compile + first 25-rule eval)</span>
+        </div>
+      </div>
+
+      <div class="bench-bars" id="live-bench-box">
+        <div class="bench-row">
+          <span class="bench-method">policy_eval (Allow)</span>
+          <div class="bench-track"><div class="bench-fill" id="bar-allow"></div></div>
+          <span class="bench-num tabular" id="num-allow"><strong>18,787</strong> ops/s · 51.4 µs p50</span>
+        </div>
+        <div class="bench-row">
+          <span class="bench-method">policy_eval (Forbid)</span>
+          <div class="bench-track"><div class="bench-fill" id="bar-forbid"></div></div>
+          <span class="bench-num tabular" id="num-forbid"><strong>19,102</strong> ops/s · 50.7 µs p50</span>
+        </div>
+        <div class="bench-row">
+          <span class="bench-method">policy_lint (25 rules)</span>
+          <div class="bench-track"><div class="bench-fill" id="bar-lint"></div></div>
+          <span class="bench-num tabular" id="num-lint"><strong>15,499</strong> ops/s · 62.8 µs p50</span>
+        </div>
+      </div>
+
+      <figure class="bench-chart">
+        <img src="assets/benchmarks.svg" alt="blood-policy v0.9.0 25-rule evaluation throughput and latency comparison on Windows x64" width="960" height="540" />
+        <figcaption>
+          Windows x64 measurements comparing pre-parsed 25-rule evaluation (Blood Native vs. Node.js v24.24.0 vs. Python 3.15.3) alongside <code>blood bench</code> and zero-import WASM round-trips. <a href="https://github.com/mehdifanai/blood-policy/blob/main/bench/results/v0.9.0-windows-x64.json" target="_blank" rel="noopener">Raw JSON &rarr;</a>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="embed" class="section">
+      <div class="section-head">
+        <h2>Zero-Import Browser &amp; Edge JS Embed</h2>
+        <button id="copy-embed-btn" class="btn-ghost" type="button">Copy JS embed</button>
+      </div>
+      <p class="section-note">
+        Instantiate <code>blood_policy.wasm</code> with an empty import object <code>{}</code> in any browser, Cloudflare Worker, or Node.js process.
+      </p>
+      <pre id="embed-code" class="embed-box">const { instance } = await WebAssembly.instantiateStreaming(
+  fetch("./blood_policy.wasm"),
+  {} // 0 host imports: pure deterministic computation
+);
+const { memory, blood_alloc, blood_free, policy_eval } = instance.exports;
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+function evalPolicy(policy, request) {
+  const input = enc.encode(JSON.stringify({ policy, request }));
+  const inPtr = blood_alloc(input.length, 16) &gt;&gt;&gt; 0;
+  let outCap = 8192;
+  let outPtr = blood_alloc(outCap, 16) &gt;&gt;&gt; 0;
+  try {
+    new Uint8Array(memory.buffer).set(input, inPtr);
+    let n = policy_eval(inPtr, input.length, outPtr, outCap);
+    if (n &lt; 0) {
+      blood_free(outPtr, outCap);
+      outCap = -n + 16;
+      outPtr = blood_alloc(outCap, 16) &gt;&gt;&gt; 0;
+      n = policy_eval(inPtr, input.length, outPtr, outCap);
+    }
+    return JSON.parse(dec.decode(new Uint8Array(memory.buffer, outPtr, n)));
+  } finally {
+    blood_free(inPtr, input.length);
+    blood_free(outPtr, outCap);
+  }
+}</pre>
+    </section>
+
+    <footer class="footnote">
+      MIT License · Built in pure Blood (<code>v0.0.28</code>) with <code>caps: []</code> ·
+      <a href="https://github.com/mehdifanai/blood-policy" target="_blank" rel="noopener">Repository</a> ·
+      <a href="https://github.com/mehdifanai/blood-policy/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a> ·
+      <a href="https://github.com/mehdifanai/blood-policy/blob/main/bench/README.md" target="_blank" rel="noopener">Benchmarks</a>
+    </footer>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

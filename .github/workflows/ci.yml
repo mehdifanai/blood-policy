@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood-check-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+      - name: Install Blood v0.0.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.28
+          if [ -x "$HOME/.blood/bin/blood" ]; then
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          elif [ -x "$HOME/.local/bin/blood" ]; then
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          else
+            echo "blood binary not found after install.sh" >&2
+            exit 1
+          fi
+      - name: Check, lint, and run all Blood tests + pkg/verify property checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood --version
+          blood check
+          blood lint
+          blood test --release
+      - name: Build native policy_cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood build policy_cli.main --release --opt 3 --lto full -o "$RUNNER_TEMP/policy_cli"
+          test -x "$RUNNER_TEMP/policy_cli"
+      - name: Rebuild zero-import WASM from source (Linux LLVM wasm32)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o "$RUNNER_TEMP/blood_policy.wasm"
+          node bench/bench_wasm.mjs "$RUNNER_TEMP/blood_policy.wasm" 500
+      - name: Verify CLI smoke test, peer scripts, and committed WASM conformance
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/policy_cli" bench 10000
+          node bench/bench_wasm.mjs docs/blood_policy.wasm 500
+          node bench/peer_node.mjs 10000
+          python3 bench/peer_py.py 5000

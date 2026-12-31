@@ -1,0 +1,2199 @@
+namespace blood_policy
+
+pub const ENGINE_VERSION: str = "0.9.0"
+pub const MAX_EXPR_DEPTH: u64 = 64u64
+pub const MAX_EXPR_NODES: u64 = 1024u64
+
+// ============================================================================
+// Core AST, Value, Request, Decision, Linter, and Error Types
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Permit,
+    Forbid,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DecisionEffect {
+    Allow,
+    Deny,
+}
+
+@derive(Show)
+pub struct PolicyParseError {
+    pub line: u64,
+    pub column: u64,
+    pub message: str,
+}
+
+@derive(Show)
+pub enum PolicyError {
+    Parse { line: u64, column: u64, message: str },
+    InvalidJson { detail: str },
+    ContextResolutionDenied { key: str },
+}
+
+@derive(Eq, Show)
+pub enum AttrValue {
+    Str { val: str },
+    Int { val: i64 },
+    Bool { val: bool },
+}
+
+@derive(Show)
+pub struct ContextEntry {
+    pub key: str,
+    pub value: AttrValue,
+}
+
+@derive(Show)
+pub struct PolicyRequest {
+    pub principal: str,
+    pub action: str,
+    pub resource: str,
+    pub context: Vec<ContextEntry>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CompareOp {
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    Contains,
+    StartsWith,
+}
+
+@derive(Eq, Show)
+pub enum ExprOperand {
+    ContextAttr { key: str },
+    Principal,
+    Action,
+    Resource,
+    StrLit { val: str },
+    IntLit { val: i64 },
+    BoolLit { val: bool },
+}
+
+@derive(Eq, Show)
+pub enum ExprNode {
+    BoolLit { val: bool },
+    Truthy { operand: ExprOperand },
+    Compare { op: CompareOp, lhs: ExprOperand, rhs: ExprOperand },
+    Not { inner: u64 },
+    And { lhs: u64, rhs: u64 },
+    Or { lhs: u64, rhs: u64 },
+}
+
+@derive(Show)
+pub struct PolicyRule {
+    pub id: str,
+    pub effect: Effect,
+    pub principal: str,
+    pub action: str,
+    pub resource: str,
+    pub has_when: bool,
+    pub when_root: u64,
+    pub expr_nodes: Vec<ExprNode>,
+    pub line: u64,
+}
+
+@derive(Show)
+pub struct PolicySet {
+    pub rules: Vec<PolicyRule>,
+}
+
+@derive(Show)
+pub struct DecisionReport {
+    pub effect: DecisionEffect,
+    pub matched_permits: Vec<str>,
+    pub matched_forbids: Vec<str>,
+    pub reason: str,
+    pub rules_evaluated: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LintSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+@derive(Show)
+pub struct LintFinding {
+    pub code: str,
+    pub severity: LintSeverity,
+    pub rule_id: str,
+    pub related_rule_id: str,
+    pub message: str,
+}
+
+@derive(Show)
+pub struct LintReport {
+    pub findings: Vec<LintFinding>,
+    pub rule_count: u64,
+    pub permit_count: u64,
+    pub forbid_count: u64,
+    pub has_errors: bool,
+    pub has_warnings: bool,
+}
+
+@derive(Show)
+pub struct AuditRecord {
+    pub principal: str,
+    pub action: str,
+    pub resource: str,
+    pub effect: DecisionEffect,
+    pub reason: str,
+    pub rules_evaluated: u64,
+}
+
+// ============================================================================
+// Request & Context Helpers
+// ============================================================================
+
+pub fn new_request(principal: str, action: str, resource: str) -> PolicyRequest {
+    PolicyRequest {
+        principal: principal.clone(),
+        action: action.clone(),
+        resource: resource.clone(),
+        context: [],
+    }
+}
+
+pub fn push_str_attr(mut ctx: Vec<ContextEntry>, key: str, val: str) {
+    ctx.push(ContextEntry { key: key.clone(), value: .Str { val: val.clone() } })
+}
+
+pub fn push_int_attr(mut ctx: Vec<ContextEntry>, key: str, val: i64) {
+    ctx.push(ContextEntry { key: key.clone(), value: .Int { val } })
+}
+
+pub fn push_bool_attr(mut ctx: Vec<ContextEntry>, key: str, val: bool) {
+    ctx.push(ContextEntry { key: key.clone(), value: .Bool { val } })
+}
+
+pub fn lookup_context(req: PolicyRequest, key: str) -> Option<AttrValue> {
+    let i: u64 = 0u64
+    let n = req.context.len()
+    while i < n {
+        if req.context[i].key == key {
+            return .Some(req.context[i].value.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// ============================================================================
+// Compile-Time Algebraic Effects: PolicyAuditCap & ContextResolverCap
+// ============================================================================
+
+pub service PolicyAuditCap {
+    fn record_decision(req: PolicyRequest, report: DecisionReport) -> ()
+    fn snapshot() -> Vec<AuditRecord>
+    fn count() -> u64
+}
+
+pub service ContextResolverCap {
+    fn resolve_attr(principal: str, key: str) -> Option<AttrValue> fails { PolicyError }
+}
+
+fn drop_audit_mutex(move m: std.sync.Mutex<Vec<AuditRecord>>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+/// Zero-I/O stateful in-memory audit recorder layer for deterministic tests and agent traces.
+pub layer InMemoryPolicyAuditCap: PolicyAuditCap {
+    let records: std.sync.Mutex<Vec<AuditRecord>> = std.sync.Mutex.new(Vec.new<AuditRecord>())
+    defer drop_audit_mutex(move records)
+
+    fn record_decision(req: PolicyRequest, report: DecisionReport) -> () {
+        let rec = AuditRecord {
+            principal: req.principal.clone(),
+            action: req.action.clone(),
+            resource: req.resource.clone(),
+            effect: report.effect,
+            reason: report.reason.clone(),
+            rules_evaluated: report.rules_evaluated,
+        }
+        records.with { mut list =>
+            list.push(move rec)
+        }
+    }
+
+    fn snapshot() -> Vec<AuditRecord> {
+        records.with { mut list =>
+            list.clone()
+        }
+    }
+
+    fn count() -> u64 {
+        records.with { mut list =>
+            list.len()
+        }
+    }
+}
+
+/// Zero-overhead no-op audit layer.
+pub layer NullPolicyAuditCap: PolicyAuditCap {
+    fn record_decision(_req: PolicyRequest, _report: DecisionReport) -> () {}
+    fn snapshot() -> Vec<AuditRecord> { [] }
+    fn count() -> u64 { 0u64 }
+}
+
+/// Fail-closed external context resolver layer (blocks any external attribute lookup).
+pub layer DeniedExternalContextCap: ContextResolverCap {
+    fn resolve_attr(_principal: str, key: str) -> Option<AttrValue> fails { PolicyError } {
+        fail .ContextResolutionDenied { key: key.clone() }
+    }
+}
+
+/// Pure in-memory context resolver layer for deterministic tests and sandboxed enrichment.
+pub layer StaticContextResolverCap(attrs: Vec<ContextEntry>): ContextResolverCap {
+    fn resolve_attr(_principal: str, key: str) -> Option<AttrValue> fails { PolicyError } {
+        let i: u64 = 0u64
+        while i < attrs.len() {
+            if attrs[i].key == key {
+                return .Some(attrs[i].value.clone())
+            }
+            i += 1u64
+        }
+        .None
+    }
+}
+
+// ============================================================================
+// Iterative ReDoS-Proof Glob / Path Pattern Matcher
+// ============================================================================
+
+/// Matches `text` against a policy pattern supporting:
+/// - `"*"` (alone): matches any string
+/// - `"**"`: matches 0 or more arbitrary characters (including `'/'`)
+/// - `"**/"`: matches 0 or more directory segments (so `"**/.env"` matches `".env"` and `"/a/b/.env"`)
+/// - `"/**"`: matches either end-of-path or `'/'` followed by anything (so `"/workspace/**"` matches `"/workspace"` and `"/workspace/a/b"`, never `"/workspace-evil"`)
+/// - `"*"` (within a pattern): matches 0 or more characters except `'/'`
+/// - `"?"`: matches any single character except `'/'`
+pub fn glob_match(pattern: str, text: str) -> bool {
+    if pattern == "*" || pattern == "**" {
+        return true
+    }
+    let p: [u8] = pattern
+    let t: [u8] = text
+    glob_match_bytes(p, t)
+}
+
+fn glob_match_bytes(p: [u8], t: [u8]) -> bool {
+    let plen = p.len()
+    let tlen = t.len()
+
+    // Fast path 1: literal match (no '*' or '?')
+    let first_wild: u64 = plen
+    let wi: u64 = 0u64
+    while wi < plen {
+        let b = p[wi]
+        if b == 42u8 || b == 63u8 {
+            first_wild = wi
+            break
+        }
+        wi += 1u64
+    }
+    if first_wild == plen {
+        if plen != tlen {
+            return false
+        }
+        let ei: u64 = 0u64
+        while ei < plen {
+            if p[ei] != t[ei] {
+                return false
+            }
+            ei += 1u64
+        }
+        return true
+    }
+
+    // Fast path 2: "<literal>/**" (e.g. "/workspace/**", "/etc/**")
+    if first_wild >= 1u64 && first_wild + 2u64 == plen && p[first_wild - 1u64] == 47u8 && p[first_wild] == 42u8 && p[first_wild + 1u64] == 42u8 {
+        let base_len = first_wild - 1u64
+        if tlen < base_len {
+            return false
+        }
+        let ei: u64 = 0u64
+        while ei < base_len {
+            if p[ei] != t[ei] {
+                return false
+            }
+            ei += 1u64
+        }
+        return tlen == base_len || t[base_len] == 47u8
+    }
+
+    // Fast path 3: "<literal>*" (e.g. "agent:*", "fs/*")
+    if first_wild + 1u64 == plen && p[first_wild] == 42u8 {
+        if tlen < first_wild {
+            return false
+        }
+        let ei: u64 = 0u64
+        while ei < first_wild {
+            if p[ei] != t[ei] {
+                return false
+            }
+            ei += 1u64
+        }
+        let rem = first_wild
+        while rem < tlen {
+            if t[rem] == 47u8 {
+                return false
+            }
+            rem += 1u64
+        }
+        return true
+    }
+
+    // Fast path 4: "**/<literal>" (e.g. "**/.env")
+    if first_wild == 0u64 && plen > 3u64 && p[0u64] == 42u8 && p[1u64] == 42u8 && p[2u64] == 47u8 {
+        let tail_has_wild = false
+        let ti: u64 = 3u64
+        while ti < plen {
+            if p[ti] == 42u8 || p[ti] == 63u8 {
+                tail_has_wild = true
+                break
+            }
+            ti += 1u64
+        }
+        if !tail_has_wild {
+            let sfx_len = plen - 3u64
+            if tlen < sfx_len {
+                return false
+            }
+            let off = tlen - sfx_len
+            if off > 0u64 && t[off - 1u64] != 47u8 {
+                return false
+            }
+            let ei: u64 = 0u64
+            while ei < sfx_len {
+                if p[3u64 + ei] != t[off + ei] {
+                    return false
+                }
+                ei += 1u64
+            }
+            return true
+        }
+    }
+
+    glob_match_dp(p, t)
+}
+
+pub fn glob_match_dp(p: [u8], t: [u8]) -> bool {
+    let plen = p.len()
+    let tlen = t.len()
+
+    // Dynamic programming over states (pi in 0..=plen, ti in 0..=tlen) using O(tlen) rolling arrays.
+    // Guaranteed O(P * T) worst-case time, zero recursion, zero exponential backtracking.
+    let cols = tlen + 1u64
+    let cur = Vec.filled(cols, false)
+    let nxt = Vec.filled(cols, false)
+    cur[0u64] = true
+
+    let pi: u64 = 0u64
+    while pi < plen {
+        // Clear nxt
+        let z: u64 = 0u64
+        while z < cols {
+            nxt[z] = false
+            z += 1u64
+        }
+
+        // Case 1: "/**" at end of pattern (matches "/" followed by anything, OR exact prefix match)
+        if pi + 3u64 == plen && p[pi] == 47u8 && p[pi + 1u64] == 42u8 && p[pi + 2u64] == 42u8 {
+            let ti: u64 = 0u64
+            while ti <= tlen {
+                if cur[ti] {
+                    if ti == tlen {
+                        nxt[tlen] = true
+                    } else if t[ti] == 47u8 {
+                        let k = ti
+                        while k <= tlen {
+                            nxt[k] = true
+                            k += 1u64
+                        }
+                    }
+                }
+                ti += 1u64
+            }
+            let c: u64 = 0u64
+            while c < cols {
+                cur[c] = nxt[c]
+                c += 1u64
+            }
+            pi += 3u64
+            continue
+        }
+
+        // Case 2: "**/" (matches 0 segments, OR any prefix ending at a '/')
+        if pi + 2u64 < plen && p[pi] == 42u8 && p[pi + 1u64] == 42u8 && p[pi + 2u64] == 47u8 {
+            let seen_any = false
+            let ti: u64 = 0u64
+            while ti <= tlen {
+                if cur[ti] {
+                    seen_any = true
+                    // Match 0 segments (stay at ti)
+                    nxt[ti] = true
+                }
+                if seen_any && ti < tlen && t[ti] == 47u8 {
+                    // Consume through this '/'
+                    nxt[ti + 1u64] = true
+                }
+                ti += 1u64
+            }
+            let c: u64 = 0u64
+            while c < cols {
+                cur[c] = nxt[c]
+                c += 1u64
+            }
+            pi += 3u64
+            continue
+        }
+
+        // Case 3: "**" (matches 0 or more arbitrary bytes, including '/')
+        if pi + 1u64 < plen && p[pi] == 42u8 && p[pi + 1u64] == 42u8 {
+            let seen = false
+            let ti: u64 = 0u64
+            while ti <= tlen {
+                if cur[ti] {
+                    seen = true
+                }
+                if seen {
+                    nxt[ti] = true
+                }
+                ti += 1u64
+            }
+            let c: u64 = 0u64
+            while c < cols {
+                cur[c] = nxt[c]
+                c += 1u64
+            }
+            pi += 2u64
+            continue
+        }
+
+        // Case 4: single "*" (matches 0 or more non-'/' bytes)
+        if p[pi] == 42u8 {
+            let active = false
+            let ti: u64 = 0u64
+            while ti <= tlen {
+                if cur[ti] {
+                    active = true
+                }
+                if active {
+                    nxt[ti] = true
+                }
+                if ti < tlen && t[ti] == 47u8 {
+                    active = false
+                }
+                ti += 1u64
+            }
+            let c: u64 = 0u64
+            while c < cols {
+                cur[c] = nxt[c]
+                c += 1u64
+            }
+            pi += 1u64
+            continue
+        }
+
+        // Case 5: "?" (matches any 1 non-'/' byte)
+        if p[pi] == 63u8 {
+            let ti: u64 = 0u64
+            while ti < tlen {
+                if cur[ti] && t[ti] != 47u8 {
+                    nxt[ti + 1u64] = true
+                }
+                ti += 1u64
+            }
+            let c: u64 = 0u64
+            while c < cols {
+                cur[c] = nxt[c]
+                c += 1u64
+            }
+            pi += 1u64
+            continue
+        }
+
+        // Case 6: literal byte
+        let pb = p[pi]
+        let ti: u64 = 0u64
+        while ti < tlen {
+            if cur[ti] && t[ti] == pb {
+                nxt[ti + 1u64] = true
+            }
+            ti += 1u64
+        }
+        let c: u64 = 0u64
+        while c < cols {
+            cur[c] = nxt[c]
+            c += 1u64
+        }
+        pi += 1u64
+    }
+
+    cur[tlen]
+}
+
+// ============================================================================
+// Lexer & Recursive-Descent Parser (Cedar-Inspired Policy DSL)
+// ============================================================================
+
+@derive(Eq, Show)
+enum TokKind {
+    At,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Comma,
+    Semi,
+    Dot,
+    EqEq,
+    BangEq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    AndAnd,
+    OrOr,
+    Bang,
+    Ident { text: str },
+    StrLit { text: str },
+    IntLit { val: i64 },
+    Eof,
+}
+
+@derive(Show)
+struct Token {
+    kind: TokKind,
+    line: u64,
+    column: u64,
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8) || b == 45u8
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn tokenize_policy(src: str) -> Vec<Token> fails { PolicyParseError } {
+    let bytes: [u8] = src
+    let n = bytes.len()
+    let i: u64 = 0u64
+    let line: u64 = 1u64
+    let col: u64 = 1u64
+    let out: Vec<Token> = []
+
+    while i < n {
+        let b = bytes[i]
+        // Whitespace
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 10u8 {
+            i += 1u64
+            line += 1u64
+            col = 1u64
+            continue
+        }
+        // Line comment: // ...
+        if b == 47u8 && i + 1u64 < n && bytes[i + 1u64] == 47u8 {
+            i += 2u64
+            col += 2u64
+            while i < n && bytes[i] != 10u8 {
+                i += 1u64
+                col += 1u64
+            }
+            continue
+        }
+
+        let start_line = line
+        let start_col = col
+
+        // Single-char delimiters
+        if b == 64u8 {
+            out.push(Token { kind: .At, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 40u8 {
+            out.push(Token { kind: .LParen, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 41u8 {
+            out.push(Token { kind: .RParen, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 123u8 {
+            out.push(Token { kind: .LBrace, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 125u8 {
+            out.push(Token { kind: .RBrace, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 44u8 {
+            out.push(Token { kind: .Comma, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 59u8 {
+            out.push(Token { kind: .Semi, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 46u8 {
+            out.push(Token { kind: .Dot, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+
+        // Operators
+        if b == 61u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 61u8 {
+                out.push(Token { kind: .EqEq, line: start_line, column: start_col })
+                i += 2u64
+                col += 2u64
+                continue
+            }
+            fail PolicyParseError { line: start_line, column: start_col, message: "expected '==' operator, found single '='" }
+        }
+        if b == 33u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 61u8 {
+                out.push(Token { kind: .BangEq, line: start_line, column: start_col })
+                i += 2u64
+                col += 2u64
+                continue
+            }
+            out.push(Token { kind: .Bang, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 60u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 61u8 {
+                out.push(Token { kind: .Lte, line: start_line, column: start_col })
+                i += 2u64
+                col += 2u64
+                continue
+            }
+            out.push(Token { kind: .Lt, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 62u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 61u8 {
+                out.push(Token { kind: .Gte, line: start_line, column: start_col })
+                i += 2u64
+                col += 2u64
+                continue
+            }
+            out.push(Token { kind: .Gt, line: start_line, column: start_col })
+            i += 1u64
+            col += 1u64
+            continue
+        }
+        if b == 38u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 38u8 {
+                out.push(Token { kind: .AndAnd, line: start_line, column: start_col })
+                i += 2u64
+                col += 2u64
+                continue
+            }
+            fail PolicyParseError { line: start_line, column: start_col, message: "expected '&&' logical operator" }
+        }
+        if b == 124u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 124u8 {
+                out.push(Token { kind: .OrOr, line: start_line, column: start_col })
+                i += 2u64
+                col += 2u64
+                continue
+            }
+            fail PolicyParseError { line: start_line, column: start_col, message: "expected '||' logical operator" }
+        }
+
+        // String literal
+        if b == 34u8 {
+            i += 1u64
+            col += 1u64
+            let buf = std.bytes.Bytes.new()
+            let closed = false
+            while i < n {
+                let c = bytes[i]
+                if c == 34u8 {
+                    i += 1u64
+                    col += 1u64
+                    closed = true
+                    break
+                }
+                if c == 10u8 {
+                    fail PolicyParseError { line: start_line, column: start_col, message: "unterminated string literal" }
+                }
+                if c == 92u8 {
+                    i += 1u64
+                    col += 1u64
+                    if i >= n {
+                        fail PolicyParseError { line: start_line, column: start_col, message: "unterminated escape in string literal" }
+                    }
+                    let esc = bytes[i]
+                    if esc == 34u8 {
+                        buf.push_byte(34u8)
+                    } else if esc == 92u8 {
+                        buf.push_byte(92u8)
+                    } else if esc == 110u8 {
+                        buf.push_byte(10u8)
+                    } else if esc == 114u8 {
+                        buf.push_byte(13u8)
+                    } else if esc == 116u8 {
+                        buf.push_byte(9u8)
+                    } else {
+                        fail PolicyParseError { line, column: col, message: "unsupported escape sequence in string literal" }
+                    }
+                    i += 1u64
+                    col += 1u64
+                    continue
+                }
+                buf.push_byte(c)
+                i += 1u64
+                col += 1u64
+            }
+            if !closed {
+                fail PolicyParseError { line: start_line, column: start_col, message: "unterminated string literal" }
+            }
+            let text = try { buf.to_str()? } catch {
+                _ => fail PolicyParseError { line: start_line, column: start_col, message: "invalid UTF-8 in string literal" }
+            }
+            out.push(Token { kind: .StrLit { text }, line: start_line, column: start_col })
+            continue
+        }
+
+        // Integer literal (optional leading '-')
+        if is_digit(b) || (b == 45u8 && i + 1u64 < n && is_digit(bytes[i + 1u64])) {
+            let start = i
+            if b == 45u8 {
+                i += 1u64
+                col += 1u64
+            }
+            while i < n && is_digit(bytes[i]) {
+                i += 1u64
+                col += 1u64
+            }
+            let slice_str = src[start..i]
+            let parsed = try { std.num.parse_i64(slice_str)? } catch {
+                _ => fail PolicyParseError { line: start_line, column: start_col, message: "invalid integer literal '${slice_str}'" }
+            }
+            out.push(Token { kind: .IntLit { val: parsed }, line: start_line, column: start_col })
+            continue
+        }
+
+        // Identifier / keyword
+        if is_ident_start(b) {
+            let start = i
+            while i < n && is_ident_cont(bytes[i]) {
+                i += 1u64
+                col += 1u64
+            }
+            let text = src[start..i].clone()
+            out.push(Token { kind: .Ident { text }, line: start_line, column: start_col })
+            continue
+        }
+
+        fail PolicyParseError {
+            line: start_line,
+            column: start_col,
+            message: "unexpected character byte ${b} in policy source",
+        }
+    }
+
+    out.push(Token { kind: .Eof, line, column: col })
+    out
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: u64,
+}
+
+fn peek_tok(p: Parser) -> Token {
+    if p.pos < p.tokens.len() {
+        p.tokens[p.pos].clone()
+    } else {
+        Token { kind: .Eof, line: 1u64, column: 1u64 }
+    }
+}
+
+fn advance_tok(mut p: Parser) -> Token {
+    let tok = peek_tok(p)
+    if p.pos < p.tokens.len() {
+        p.pos += 1u64
+    }
+    tok
+}
+
+fn expect_kind(mut p: Parser, expected: TokKind, desc: str) fails { PolicyParseError } {
+    let tok = peek_tok(p)
+    if tok.kind != expected {
+        fail PolicyParseError {
+            line: tok.line,
+            column: tok.column,
+            message: "expected ${desc}",
+        }
+    }
+    let _ = advance_tok(mut p)
+}
+
+fn expect_str_lit(mut p: Parser, desc: str) -> str fails { PolicyParseError } {
+    let tok = advance_tok(mut p)
+    match tok.kind {
+        .StrLit { text } => text
+        _ => fail PolicyParseError {
+            line: tok.line,
+            column: tok.column,
+            message: "expected string literal for ${desc}",
+        }
+    }
+}
+
+fn parse_operand(mut p: Parser) -> ExprOperand fails { PolicyParseError } {
+    let tok = advance_tok(mut p)
+    match tok.kind {
+        .StrLit { text } => .StrLit { val: text }
+        .IntLit { val } => .IntLit { val }
+        .Ident { text } => {
+            if text == "true" {
+                return .BoolLit { val: true }
+            }
+            if text == "false" {
+                return .BoolLit { val: false }
+            }
+            if text == "principal" {
+                return .Principal
+            }
+            if text == "action" {
+                return .Action
+            }
+            if text == "resource" {
+                return .Resource
+            }
+            if text == "context" {
+                expect_kind(mut p, .Dot, "'.' after 'context'")?
+                let key = ""
+                let first = advance_tok(mut p)
+                match first.kind {
+                    .Ident { text: seg } => { key = seg }
+                    _ => fail PolicyParseError {
+                        line: first.line,
+                        column: first.column,
+                        message: "expected attribute name after 'context.'",
+                    }
+                }
+                // Support dotted keys like context.user.role, while stopping before .contains( / .starts_with(
+                while peek_tok(p).kind == .Dot {
+                    // Lookahead: if next token is contains/starts_with followed by '(', stop here
+                    if p.pos + 2u64 < p.tokens.len() {
+                        let next_ident = p.tokens[p.pos + 1u64].kind.clone()
+                        let after_ident = p.tokens[p.pos + 2u64].kind.clone()
+                        let is_method = match next_ident {
+                            .Ident { text: m } => (m == "contains" || m == "starts_with") && after_ident == .LParen
+                            _ => false
+                        }
+                        if is_method {
+                            break
+                        }
+                    }
+                    let _ = advance_tok(mut p)
+                    let seg_tok = advance_tok(mut p)
+                    match seg_tok.kind {
+                        .Ident { text: seg } => {
+                            key = "${key}.${seg}"
+                        }
+                        _ => fail PolicyParseError {
+                            line: seg_tok.line,
+                            column: seg_tok.column,
+                            message: "expected attribute segment after '.'",
+                        }
+                    }
+                }
+                return .ContextAttr { key }
+            }
+            fail PolicyParseError {
+                line: tok.line,
+                column: tok.column,
+                message: "unexpected identifier '${text}' in expression (use context.<attr>, principal, action, resource, or literal)",
+            }
+        }
+        _ => fail PolicyParseError {
+            line: tok.line,
+            column: tok.column,
+            message: "expected expression operand",
+        }
+    }
+}
+
+fn push_expr_node(mut nodes: Vec<ExprNode>, move node: ExprNode, tok: Token) -> u64 fails { PolicyParseError } {
+    if nodes.len() >= MAX_EXPR_NODES {
+        fail PolicyParseError {
+            line: tok.line,
+            column: tok.column,
+            message: "when expression exceeds maximum AST node limit (${MAX_EXPR_NODES})",
+        }
+    }
+    let id = nodes.len()
+    nodes.push(move node)
+    id
+}
+
+fn parse_expr_or(mut p: Parser, mut nodes: Vec<ExprNode>, depth: u64) -> u64 fails { PolicyParseError } {
+    if depth > MAX_EXPR_DEPTH {
+        let tok = peek_tok(p)
+        fail PolicyParseError { line: tok.line, column: tok.column, message: "expression nesting exceeds maximum depth (${MAX_EXPR_DEPTH})" }
+    }
+    let cur_depth = depth
+    let lhs = parse_expr_and(mut p, mut nodes, cur_depth + 1u64)?
+    while peek_tok(p).kind == .OrOr {
+        let op_tok = advance_tok(mut p)
+        cur_depth += 1u64
+        if cur_depth > MAX_EXPR_DEPTH {
+            fail PolicyParseError { line: op_tok.line, column: op_tok.column, message: "expression chain exceeds maximum depth (${MAX_EXPR_DEPTH})" }
+        }
+        let rhs = parse_expr_and(mut p, mut nodes, cur_depth + 1u64)?
+        lhs = push_expr_node(mut nodes, .Or { lhs, rhs }, op_tok)?
+    }
+    lhs
+}
+
+fn parse_expr_and(mut p: Parser, mut nodes: Vec<ExprNode>, depth: u64) -> u64 fails { PolicyParseError } {
+    if depth > MAX_EXPR_DEPTH {
+        let tok = peek_tok(p)
+        fail PolicyParseError { line: tok.line, column: tok.column, message: "expression nesting exceeds maximum depth (${MAX_EXPR_DEPTH})" }
+    }
+    let cur_depth = depth
+    let lhs = parse_expr_unary(mut p, mut nodes, cur_depth + 1u64)?
+    while peek_tok(p).kind == .AndAnd {
+        let op_tok = advance_tok(mut p)
+        cur_depth += 1u64
+        if cur_depth > MAX_EXPR_DEPTH {
+            fail PolicyParseError { line: op_tok.line, column: op_tok.column, message: "expression chain exceeds maximum depth (${MAX_EXPR_DEPTH})" }
+        }
+        let rhs = parse_expr_unary(mut p, mut nodes, cur_depth + 1u64)?
+        lhs = push_expr_node(mut nodes, .And { lhs, rhs }, op_tok)?
+    }
+    lhs
+}
+
+fn parse_expr_unary(mut p: Parser, mut nodes: Vec<ExprNode>, depth: u64) -> u64 fails { PolicyParseError } {
+    if depth > MAX_EXPR_DEPTH {
+        let tok = peek_tok(p)
+        fail PolicyParseError { line: tok.line, column: tok.column, message: "expression nesting exceeds maximum depth (${MAX_EXPR_DEPTH})" }
+    }
+    if peek_tok(p).kind == .Bang {
+        let op_tok = advance_tok(mut p)
+        let inner = parse_expr_unary(mut p, mut nodes, depth + 1u64)?
+        return push_expr_node(mut nodes, .Not { inner }, op_tok)?
+    }
+    if peek_tok(p).kind == .LParen {
+        let _ = advance_tok(mut p)
+        let inner = parse_expr_or(mut p, mut nodes, depth + 1u64)?
+        expect_kind(mut p, .RParen, "')' to close grouped expression")?
+        return inner
+    }
+    parse_expr_atom(mut p, mut nodes)?
+}
+
+fn parse_expr_atom(mut p: Parser, mut nodes: Vec<ExprNode>) -> u64 fails { PolicyParseError } {
+    let start_tok = peek_tok(p)
+    let lhs = parse_operand(mut p)?
+    let next = peek_tok(p)
+
+    // Method syntax: <lhs>.contains(<rhs>) or <lhs>.starts_with(<rhs>)
+    if next.kind == .Dot {
+        let _ = advance_tok(mut p)
+        let m_tok = advance_tok(mut p)
+        let op = match m_tok.kind {
+            .Ident { text } => {
+                if text == "contains" {
+                    CompareOp.Contains
+                } else if text == "starts_with" {
+                    CompareOp.StartsWith
+                } else {
+                    fail PolicyParseError {
+                        line: m_tok.line,
+                        column: m_tok.column,
+                        message: "unsupported method '.${text}' (expected .contains or .starts_with)",
+                    }
+                }
+            }
+            _ => fail PolicyParseError {
+                line: m_tok.line,
+                column: m_tok.column,
+                message: "expected method name after '.'",
+            }
+        }
+        expect_kind(mut p, .LParen, "'(' after method name")?
+        let rhs = parse_operand(mut p)?
+        expect_kind(mut p, .RParen, "')' after method argument")?
+        return push_expr_node(mut nodes, .Compare { op, lhs, rhs }, m_tok)?
+    }
+
+    // Infix comparison / string predicates
+    let maybe_op: Option<CompareOp> = match next.kind {
+        .EqEq => .Some(.Eq)
+        .BangEq => .Some(.Neq)
+        .Lt => .Some(.Lt)
+        .Lte => .Some(.Lte)
+        .Gt => .Some(.Gt)
+        .Gte => .Some(.Gte)
+        .Ident { text } => {
+            if text == "contains" {
+                .Some(.Contains)
+            } else if text == "starts_with" {
+                .Some(.StartsWith)
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+
+    if maybe_op is .Some(op) {
+        let op_tok = advance_tok(mut p)
+        let rhs = parse_operand(mut p)?
+        return push_expr_node(mut nodes, .Compare { op, lhs, rhs }, op_tok)?
+    }
+
+    // Bare boolean literal or truthy attribute
+    match lhs {
+        .BoolLit { val } => push_expr_node(mut nodes, .BoolLit { val }, start_tok)?
+        _ => push_expr_node(mut nodes, .Truthy { operand: lhs }, start_tok)?
+    }
+}
+
+/// Parses a Cedar-inspired policy document into a `PolicySet`.
+pub fn parse_policy(source: str) -> PolicySet fails { PolicyParseError } {
+    let tokens = tokenize_policy(source)?
+    let p = Parser { tokens, pos: 0u64 }
+    let rules: Vec<PolicyRule> = []
+    let auto_idx: u64 = 1u64
+
+    while peek_tok(p).kind != .Eof {
+        let rule_id = ""
+        let has_explicit_id = false
+
+        // Optional @id("rule-name") annotation(s)
+        while peek_tok(p).kind == .At {
+            let at_tok = advance_tok(mut p)
+            let name_tok = advance_tok(mut p)
+            match name_tok.kind {
+                .Ident { text } => {
+                    if text != "id" {
+                        fail PolicyParseError {
+                            line: name_tok.line,
+                            column: name_tok.column,
+                            message: "unsupported annotation '@${text}' (expected '@id')",
+                        }
+                    }
+                }
+                _ => fail PolicyParseError {
+                    line: at_tok.line,
+                    column: at_tok.column,
+                    message: "expected annotation name 'id' after '@'",
+                }
+            }
+            expect_kind(mut p, .LParen, "'(' after '@id'")?
+            rule_id = expect_str_lit(mut p, "@id annotation")?
+            if rule_id.is_empty() {
+                fail PolicyParseError {
+                    line: at_tok.line,
+                    column: at_tok.column,
+                    message: "@id rule name must not be empty",
+                }
+            }
+            has_explicit_id = true
+            expect_kind(mut p, .RParen, "')' after @id string")?
+        }
+
+        // Effect keyword: permit | forbid
+        let eff_tok = advance_tok(mut p)
+        let effect = match eff_tok.kind {
+            .Ident { text } => {
+                if text == "permit" {
+                    Effect.Permit
+                } else if text == "forbid" {
+                    Effect.Forbid
+                } else {
+                    fail PolicyParseError {
+                        line: eff_tok.line,
+                        column: eff_tok.column,
+                        message: "expected 'permit' or 'forbid', found '${text}'",
+                    }
+                }
+            }
+            _ => fail PolicyParseError {
+                line: eff_tok.line,
+                column: eff_tok.column,
+                message: "expected 'permit' or 'forbid' rule declaration",
+            }
+        }
+
+        if !has_explicit_id {
+            rule_id = "rule_${auto_idx}"
+        }
+        auto_idx += 1u64
+
+        // Scope header: ( principal == "...", action == "...", resource == "..." )
+        expect_kind(mut p, .LParen, "'(' after permit/forbid")?
+        let principal = "*"
+        let action = "*"
+        let resource = "*"
+        let seen_p = false
+        let seen_a = false
+        let seen_r = false
+
+        while peek_tok(p).kind != .RParen {
+            let field_tok = advance_tok(mut p)
+            let field_name = match field_tok.kind {
+                .Ident { text } => text
+                _ => fail PolicyParseError {
+                    line: field_tok.line,
+                    column: field_tok.column,
+                    message: "expected 'principal', 'action', or 'resource' matcher",
+                }
+            }
+
+            let pat = "*"
+            let next_k = peek_tok(p).kind
+            if next_k == .EqEq {
+                let _ = advance_tok(mut p)
+                pat = expect_str_lit(mut p, "${field_name} pattern")?
+            } else {
+                // Allow `in "pattern"` or bare `principal` (wildcard "*")
+                let is_in = match next_k {
+                    .Ident { text } => text == "in"
+                    _ => false
+                }
+                if is_in {
+                    let _ = advance_tok(mut p)
+                    pat = expect_str_lit(mut p, "${field_name} pattern")?
+                } else if next_k != .Comma && next_k != .RParen {
+                    let bad = peek_tok(p)
+                    fail PolicyParseError {
+                        line: bad.line,
+                        column: bad.column,
+                        message: "expected '==', 'in', ',', or ')' after '${field_name}'",
+                    }
+                }
+            }
+
+            if field_name == "principal" {
+                if seen_p {
+                    fail PolicyParseError { line: field_tok.line, column: field_tok.column, message: "duplicate 'principal' matcher in rule '${rule_id}'" }
+                }
+                principal = pat
+                seen_p = true
+            } else if field_name == "action" {
+                if seen_a {
+                    fail PolicyParseError { line: field_tok.line, column: field_tok.column, message: "duplicate 'action' matcher in rule '${rule_id}'" }
+                }
+                action = pat
+                seen_a = true
+            } else if field_name == "resource" {
+                if seen_r {
+                    fail PolicyParseError { line: field_tok.line, column: field_tok.column, message: "duplicate 'resource' matcher in rule '${rule_id}'" }
+                }
+                resource = pat
+                seen_r = true
+            } else {
+                fail PolicyParseError {
+                    line: field_tok.line,
+                    column: field_tok.column,
+                    message: "unknown scope matcher '${field_name}' (expected principal, action, or resource)",
+                }
+            }
+
+            if peek_tok(p).kind == .Comma {
+                let _ = advance_tok(mut p)
+            } else if peek_tok(p).kind != .RParen {
+                let bad = peek_tok(p)
+                fail PolicyParseError {
+                    line: bad.line,
+                    column: bad.column,
+                    message: "expected ',' or ')' in rule scope",
+                }
+            }
+        }
+        expect_kind(mut p, .RParen, "')' to close rule scope")?
+
+        // Optional `when { ... }` clause
+        let has_when = false
+        let when_root: u64 = 0u64
+        let expr_nodes: Vec<ExprNode> = []
+
+        let maybe_when = match peek_tok(p).kind {
+            .Ident { text } => text == "when"
+            _ => false
+        }
+        if maybe_when {
+            let _ = advance_tok(mut p)
+            expect_kind(mut p, .LBrace, "'{' after 'when'")?
+            when_root = parse_expr_or(mut p, mut expr_nodes, 0u64)?
+            expect_kind(mut p, .RBrace, "'}' to close 'when' condition")?
+            has_when = true
+        }
+
+        // Optional trailing ';'
+        if peek_tok(p).kind == .Semi {
+            let _ = advance_tok(mut p)
+        }
+
+        rules.push(PolicyRule {
+            id: rule_id,
+            effect,
+            principal,
+            action,
+            resource,
+            has_when,
+            when_root,
+            expr_nodes,
+            line: eff_tok.line,
+        })
+    }
+
+    PolicySet { rules }
+}
+
+// ============================================================================
+// Deterministic Deny-Overrides Evaluator
+// ============================================================================
+
+fn resolve_operand(op: ExprOperand, req: PolicyRequest) -> Option<AttrValue> {
+    match op {
+        .ContextAttr { key } => lookup_context(req, key)
+        .Principal => .Some(.Str { val: req.principal.clone() })
+        .Action => .Some(.Str { val: req.action.clone() })
+        .Resource => .Some(.Str { val: req.resource.clone() })
+        .StrLit { val } => .Some(.Str { val: val.clone() })
+        .IntLit { val } => .Some(.Int { val })
+        .BoolLit { val } => .Some(.Bool { val })
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum EvalResult {
+    True,
+    False,
+    Missing,
+    TypeMismatch,
+}
+
+fn eval_of_bool(b: bool) -> EvalResult {
+    if b { .True } else { .False }
+}
+
+fn eval_compare(op: CompareOp, lhs: Option<AttrValue>, rhs: Option<AttrValue>) -> EvalResult {
+    let .Some(lv) = lhs else { return .Missing }
+    let .Some(rv) = rhs else { return .Missing }
+    match op {
+        .Eq => match lv {
+            .Str { val: a } => match rv {
+                .Str { val: b } => eval_of_bool(a == b)
+                _ => .TypeMismatch
+            }
+            .Int { val: a } => match rv {
+                .Int { val: b } => eval_of_bool(a == b)
+                _ => .TypeMismatch
+            }
+            .Bool { val: a } => match rv {
+                .Bool { val: b } => eval_of_bool(a == b)
+                _ => .TypeMismatch
+            }
+        }
+        .Neq => match lv {
+            .Str { val: a } => match rv {
+                .Str { val: b } => eval_of_bool(a != b)
+                _ => .TypeMismatch
+            }
+            .Int { val: a } => match rv {
+                .Int { val: b } => eval_of_bool(a != b)
+                _ => .TypeMismatch
+            }
+            .Bool { val: a } => match rv {
+                .Bool { val: b } => eval_of_bool(a != b)
+                _ => .TypeMismatch
+            }
+        }
+        .Lt => match lv {
+            .Int { val: a } => match rv {
+                .Int { val: b } => eval_of_bool(a < b)
+                _ => .TypeMismatch
+            }
+            _ => .TypeMismatch
+        }
+        .Lte => match lv {
+            .Int { val: a } => match rv {
+                .Int { val: b } => eval_of_bool(a <= b)
+                _ => .TypeMismatch
+            }
+            _ => .TypeMismatch
+        }
+        .Gt => match lv {
+            .Int { val: a } => match rv {
+                .Int { val: b } => eval_of_bool(a > b)
+                _ => .TypeMismatch
+            }
+            _ => .TypeMismatch
+        }
+        .Gte => match lv {
+            .Int { val: a } => match rv {
+                .Int { val: b } => eval_of_bool(a >= b)
+                _ => .TypeMismatch
+            }
+            _ => .TypeMismatch
+        }
+        .Contains => match lv {
+            .Str { val: a } => match rv {
+                .Str { val: b } => eval_of_bool(a.contains(b))
+                _ => .TypeMismatch
+            }
+            _ => .TypeMismatch
+        }
+        .StartsWith => match lv {
+            .Str { val: a } => match rv {
+                .Str { val: b } => eval_of_bool(a.starts_with(b))
+                _ => .TypeMismatch
+            }
+            _ => .TypeMismatch
+        }
+    }
+}
+
+fn eval_expr_node(nodes: Vec<ExprNode>, idx: u64, req: PolicyRequest) -> EvalResult {
+    if idx >= nodes.len() {
+        return .Missing
+    }
+    match nodes[idx] {
+        .BoolLit { val } => eval_of_bool(val)
+        .Truthy { operand } => {
+            let resolved = resolve_operand(operand, req)
+            match resolved {
+                .Some(v) => match v {
+                    .Bool { val } => eval_of_bool(val)
+                    _ => .TypeMismatch
+                }
+                .None => .Missing
+            }
+        }
+        .Compare { op, lhs, rhs } => {
+            let lv = resolve_operand(lhs, req)
+            let rv = resolve_operand(rhs, req)
+            eval_compare(op, lv, rv)
+        }
+        .Not { inner } => match eval_expr_node(nodes, inner, req) {
+            .True => .False
+            .False => .True
+            .Missing => .Missing
+            .TypeMismatch => .TypeMismatch
+        }
+        .And { lhs, rhs } => {
+            let l = eval_expr_node(nodes, lhs, req)
+            if l == .False {
+                return .False
+            }
+            let r = eval_expr_node(nodes, rhs, req)
+            if r == .False {
+                return .False
+            }
+            if l == .TypeMismatch || r == .TypeMismatch {
+                return .TypeMismatch
+            }
+            if l == .True && r == .True {
+                return .True
+            }
+            .Missing
+        }
+        .Or { lhs, rhs } => {
+            let l = eval_expr_node(nodes, lhs, req)
+            if l == .True {
+                return .True
+            }
+            let r = eval_expr_node(nodes, rhs, req)
+            if r == .True {
+                return .True
+            }
+            if l == .TypeMismatch || r == .TypeMismatch {
+                return .TypeMismatch
+            }
+            if l == .False && r == .False {
+                return .False
+            }
+            .Missing
+        }
+    }
+}
+
+/// Evaluates whether a single rule matches `req`.
+/// Fail-closed semantics on `when` clauses:
+/// - `permit`: matches ONLY on `True` (`False`, `Missing`, and `TypeMismatch` do not permit).
+/// - `forbid`: matches on `True` OR `TypeMismatch` (wrong-typed present attributes trigger the
+///   forbid fail-closed so `"risk_score": "95"` or `"untrusted": "true"` can never bypass a forbid;
+///   absent keys evaluate to `Missing` and do not falsely trigger unrelated forbids).
+pub fn rule_matches(rule: PolicyRule, req: PolicyRequest) -> bool {
+    if !glob_match(rule.principal, req.principal) {
+        return false
+    }
+    if !glob_match(rule.action, req.action) {
+        return false
+    }
+    if !glob_match(rule.resource, req.resource) {
+        return false
+    }
+    if rule.has_when {
+        let res = eval_expr_node(rule.expr_nodes, rule.when_root, req)
+        return match rule.effect {
+            .Permit => res == .True
+            .Forbid => res == .True || res == .TypeMismatch
+        }
+    }
+    true
+}
+
+/// Evaluates `policy` against `req` with strict Default-Deny and Explicit Forbid-Overrides-Permit semantics.
+pub fn evaluate_policy(policy: PolicySet, req: PolicyRequest) -> DecisionReport {
+    let matched_permits: Vec<str> = []
+    let matched_forbids: Vec<str> = []
+    let n = policy.rules.len()
+    let i: u64 = 0u64
+
+    while i < n {
+        if rule_matches(policy.rules[i], req) {
+            match policy.rules[i].effect {
+                .Permit => matched_permits.push(policy.rules[i].id.clone())
+                .Forbid => matched_forbids.push(policy.rules[i].id.clone())
+            }
+        }
+        i += 1u64
+    }
+
+    if matched_forbids.len() > 0u64 {
+        let joined = std.text.join(matched_forbids, ", ")
+        return DecisionReport {
+            effect: .Deny,
+            matched_permits,
+            matched_forbids,
+            reason: "explicit forbid override: ${joined}",
+            rules_evaluated: n,
+        }
+    }
+
+    if matched_permits.len() > 0u64 {
+        let joined = std.text.join(matched_permits, ", ")
+        return DecisionReport {
+            effect: .Allow,
+            matched_permits,
+            matched_forbids,
+            reason: "permitted by: ${joined}",
+            rules_evaluated: n,
+        }
+    }
+
+    DecisionReport {
+        effect: .Deny,
+        matched_permits,
+        matched_forbids,
+        reason: "default deny: no matching permit rule",
+        rules_evaluated: n,
+    }
+}
+
+/// Evaluates `policy` against `req` and records the decision in the compile-time `PolicyAuditCap` effect.
+pub fn evaluate_policy_audited(policy: PolicySet, req: PolicyRequest) -> DecisionReport needs { PolicyAuditCap } {
+    let report = evaluate_policy(policy, req)
+    PolicyAuditCap.record_decision(req, report)
+    report
+}
+
+/// Enriches missing context attributes via `ContextResolverCap`, evaluates, and records to `PolicyAuditCap`.
+pub fn evaluate_policy_with_resolver(
+    policy: PolicySet,
+    req: PolicyRequest,
+    external_keys: Vec<str>,
+) -> DecisionReport needs { PolicyAuditCap, ContextResolverCap } fails { PolicyError } {
+    let enriched_ctx = req.context.clone()
+    let i: u64 = 0u64
+    while i < external_keys.len() {
+        let key = external_keys[i]
+        if lookup_context(req, key).is_none() {
+            let resolved = ContextResolverCap.resolve_attr(req.principal, key)?
+            if resolved is .Some(v) {
+                enriched_ctx.push(ContextEntry { key: key.clone(), value: move v })
+            }
+        }
+        i += 1u64
+    }
+    let full_req = PolicyRequest {
+        principal: req.principal.clone(),
+        action: req.action.clone(),
+        resource: req.resource.clone(),
+        context: enriched_ctx,
+    }
+    let report = evaluate_policy(policy, full_req)
+    PolicyAuditCap.record_decision(full_req, report)
+    report
+}
+
+// ============================================================================
+// Static Policy Linter & Conflict / Shadowing Analyzer
+// ============================================================================
+
+/// Returns true if every string matched by `narrower` is also guaranteed to be matched by `broader`.
+pub fn pattern_subsumes(broader: str, narrower: str) -> bool {
+    if broader == "*" || broader == "**" {
+        return true
+    }
+    if broader == narrower {
+        return true
+    }
+    // Check if narrower is a literal (no '*' or '?')
+    if !narrower.contains("*") && !narrower.contains("?") {
+        return glob_match(broader, narrower)
+    }
+    // Prefix glob "prefix/**" subsumes "prefix", "prefix/anything", "prefix/sub/**"
+    if broader.ends_with("/**") {
+        let base_len = broader.len() - 3u64
+        let base = broader[0u64..base_len]
+        if narrower == base || narrower.starts_with("${base}/") {
+            return true
+        }
+    }
+    // Single-level glob "prefix/*" subsumes "prefix/<no-slash-no-double-star>"
+    if broader.ends_with("/*") && !broader.ends_with("/**") {
+        let base_len = broader.len() - 2u64
+        let base = broader[0u64..base_len]
+        let prefix = "${base}/"
+        if narrower.starts_with(prefix) {
+            let rem = narrower[prefix.len()..narrower.len()]
+            if !rem.contains("/") && !rem.contains("**") {
+                return true
+            }
+        }
+    }
+    // Trailing "*" (e.g. "agent:*" subsumes "agent:coder*")
+    if broader.ends_with("*") && !broader.ends_with("**") {
+        let base_len = broader.len() - 1u64
+        let base = broader[0u64..base_len]
+        if !base.contains("*") && !base.contains("?") && narrower.starts_with(base) {
+            let rem = narrower[base.len()..narrower.len()]
+            if !rem.contains("/") && !rem.contains("**") {
+                return true
+            }
+        }
+    }
+    // Leading "**/" (e.g. "**/.env" subsumes "/workspace/.env" or "**/sub/.env")
+    if broader.starts_with("**/") {
+        let suffix = broader[3u64..broader.len()]
+        if narrower == suffix || narrower.ends_with("/${suffix}") {
+            return true
+        }
+    }
+    false
+}
+
+/// Statically analyzes a `PolicySet` for duplicate IDs, shadowed permits, overly broad permits,
+/// global forbid lockouts, and empty/permit-free policy sets.
+pub fn lint_policy(policy: PolicySet) -> LintReport {
+    let findings: Vec<LintFinding> = []
+    let n = policy.rules.len()
+    let permit_count: u64 = 0u64
+    let forbid_count: u64 = 0u64
+    let has_errors = false
+    let has_warnings = false
+
+    let i: u64 = 0u64
+    while i < n {
+        match policy.rules[i].effect {
+            .Permit => { permit_count += 1u64 }
+            .Forbid => { forbid_count += 1u64 }
+        }
+        i += 1u64
+    }
+
+    if n == 0u64 {
+        has_warnings = true
+        findings.push(LintFinding {
+            code: "EMPTY_POLICY_SET",
+            severity: .Warning,
+            rule_id: "",
+            related_rule_id: "",
+            message: "policy set is empty; every request will be default-denied",
+        })
+        return LintReport {
+            findings,
+            rule_count: 0u64,
+            permit_count: 0u64,
+            forbid_count: 0u64,
+            has_errors,
+            has_warnings,
+        }
+    }
+
+    if permit_count == 0u64 {
+        has_warnings = true
+        findings.push(LintFinding {
+            code: "NO_PERMIT_RULES",
+            severity: .Warning,
+            rule_id: "",
+            related_rule_id: "",
+            message: "policy set has no permit rules; every request will be default-denied",
+        })
+    }
+
+    // 1. Duplicate rule IDs
+    let a: u64 = 0u64
+    while a < n {
+        let id_a = policy.rules[a].id
+        let b = a + 1u64
+        while b < n {
+            if policy.rules[b].id == id_a {
+                has_errors = true
+                findings.push(LintFinding {
+                    code: "DUPLICATE_RULE_ID",
+                    severity: .Error,
+                    rule_id: id_a.clone(),
+                    related_rule_id: id_a.clone(),
+                    message: "duplicate rule @id('${id_a}') on line ${policy.rules[b].line} (first defined on line ${policy.rules[a].line})",
+                })
+                break
+            }
+            b += 1u64
+        }
+        a += 1u64
+    }
+
+    // 2. Overly broad permits and global forbid lockout
+    let k: u64 = 0u64
+    while k < n {
+        let r = policy.rules[k].clone()
+        let all_wild = (r.principal == "*" || r.principal == "**") &&
+            (r.action == "*" || r.action == "**") &&
+            (r.resource == "*" || r.resource == "**")
+        if all_wild {
+            match r.effect {
+                .Permit => {
+                    has_warnings = true
+                    let cond_note = if r.has_when { " (guarded by when clause)" } else { " with no when condition" }
+                    findings.push(LintFinding {
+                        code: "OVERLY_BROAD_PERMIT",
+                        severity: .Warning,
+                        rule_id: r.id.clone(),
+                        related_rule_id: "",
+                        message: "permit rule '${r.id}' matches wildcard principal, action, and resource${cond_note}",
+                    })
+                }
+                .Forbid => {
+                    if !r.has_when {
+                        has_warnings = true
+                        findings.push(LintFinding {
+                            code: "GLOBAL_FORBID_LOCKOUT",
+                            severity: .Warning,
+                            rule_id: r.id.clone(),
+                            related_rule_id: "",
+                            message: "unconditional global forbid '${r.id}' denies all principals, actions, and resources",
+                        })
+                    }
+                }
+            }
+        }
+        k += 1u64
+    }
+
+    // 3. Shadowed / unreachable permit rules strictly subsumed by an unconditional forbid
+    let pi: u64 = 0u64
+    while pi < n {
+        let pr = policy.rules[pi].clone()
+        if pr.effect == .Permit {
+            let fi: u64 = 0u64
+            while fi < n {
+                let fr = policy.rules[fi].clone()
+                if fr.effect == .Forbid && !fr.has_when {
+                    let sub_p = pattern_subsumes(fr.principal, pr.principal)
+                    let sub_a = pattern_subsumes(fr.action, pr.action)
+                    let sub_r = pattern_subsumes(fr.resource, pr.resource)
+                    if sub_p && sub_a && sub_r {
+                        has_warnings = true
+                        findings.push(LintFinding {
+                            code: "SHADOWED_PERMIT",
+                            severity: .Warning,
+                            rule_id: pr.id.clone(),
+                            related_rule_id: fr.id.clone(),
+                            message: "permit rule '${pr.id}' is unreachable because unconditional forbid '${fr.id}' strictly subsumes its scope",
+                        })
+                        break
+                    }
+                }
+                fi += 1u64
+            }
+        }
+        pi += 1u64
+    }
+
+    LintReport {
+        findings,
+        rule_count: n,
+        permit_count,
+        forbid_count,
+        has_errors,
+        has_warnings,
+    }
+}
+
+// ============================================================================
+// Built-In `blood-acp` Agent Tool-Firewall Preset & 25-Rule Benchmark Policy
+// ============================================================================
+
+/// Ready-to-use `blood-acp` Agent Tool-Firewall policy preset governing FsReadCap, FsWriteCap, and TerminalCap.
+pub fn blood_acp_firewall_preset_source() -> str {
+    "// blood-policy v0.9.0 — Built-In blood-acp Agent Tool-Firewall Preset\n// Enforces strict default-deny + explicit forbid-overrides-permit across FsReadCap, FsWriteCap, and TerminalCap.\n\n@id(\"allow-fs-read-workspace\")\npermit (\n  principal == \"agent:*\",\n  action == \"fs/read_text_file\",\n  resource == \"/workspace/**\"\n);\n\n@id(\"allow-fs-write-workspace\")\npermit (\n  principal == \"agent:*\",\n  action == \"fs/write_text_file\",\n  resource == \"/workspace/**\"\n) when {\n  !context.readonly && context.bytes <= 65536\n};\n\n@id(\"allow-terminal-blood\")\npermit (\n  principal == \"agent:*\",\n  action == \"terminal/create\",\n  resource == \"blood\"\n) when {\n  context.cwd == \"/workspace\" || context.cwd starts_with \"/workspace/\"\n};\n\n@id(\"allow-terminal-git\")\npermit (\n  principal == \"agent:*\",\n  action == \"terminal/create\",\n  resource == \"git\"\n) when {\n  context.cwd == \"/workspace\" || context.cwd starts_with \"/workspace/\"\n};\n\n@id(\"forbid-dotenv-secrets\")\nforbid (\n  principal == \"*\",\n  action == \"fs/*\",\n  resource == \"**/.env\"\n);\n\n@id(\"forbid-dotenv-variants\")\nforbid (\n  principal == \"*\",\n  action == \"fs/*\",\n  resource == \"**/.env.*\"\n);\n\n@id(\"forbid-git-internals\")\nforbid (\n  principal == \"*\",\n  action == \"fs/*\",\n  resource == \"**/.git/**\"\n);\n\n@id(\"forbid-path-traversal\")\nforbid (\n  principal == \"*\",\n  action == \"fs/*\",\n  resource == \"*\"\n) when {\n  resource contains \"..\"\n};\n\n@id(\"forbid-terminal-cwd-traversal\")\nforbid (\n  principal == \"*\",\n  action == \"terminal/*\",\n  resource == \"*\"\n) when {\n  context.cwd contains \"..\"\n};\n\n@id(\"forbid-terminal-rm\")\nforbid (\n  principal == \"*\",\n  action == \"terminal/*\",\n  resource == \"rm\"\n);\n\n@id(\"forbid-terminal-curl\")\nforbid (\n  principal == \"*\",\n  action == \"terminal/*\",\n  resource == \"curl\"\n);\n\n@id(\"forbid-shell-injection-args\")\nforbid (\n  principal == \"*\",\n  action == \"terminal/*\",\n  resource == \"*\"\n) when {\n  context.args contains \"rm -rf\" || context.args contains \";\" || context.args contains \"|\"\n};\n"
+}
+
+pub fn blood_acp_firewall_policy() -> PolicySet fails { PolicyParseError } {
+    parse_policy(blood_acp_firewall_preset_source())?
+}
+
+/// Canonical 25-rule agent-firewall policy used across `blood bench` and fair peer benchmarks.
+pub fn benchmark_25_rule_policy_source() -> str {
+    let s = blood_acp_firewall_preset_source()
+    s.push("@id(\"allow-fs-read-docs\")\npermit (principal == \"agent:*\", action == \"fs/read_text_file\", resource == \"/docs/**\") when { context.risk_score <= 30 };\n")
+    s.push("@id(\"allow-fs-read-tests\")\npermit (principal == \"agent:ci\", action == \"fs/read_text_file\", resource == \"/tests/**\") when { context.env == \"ci\" };\n")
+    s.push("@id(\"allow-fs-write-tmp\")\npermit (principal == \"agent:worker\", action == \"fs/write_text_file\", resource == \"/workspace/tmp/**\") when { context.bytes <= 16384 && !context.readonly };\n")
+    s.push("@id(\"allow-terminal-rg\")\npermit (principal == \"agent:*\", action == \"terminal/create\", resource == \"rg\") when { context.cwd == \"/workspace\" || context.cwd starts_with \"/workspace/\" };\n")
+    s.push("@id(\"allow-terminal-node\")\npermit (principal == \"agent:reviewer\", action == \"terminal/create\", resource == \"node\") when { (context.cwd == \"/workspace\" || context.cwd starts_with \"/workspace/\") && context.risk_score < 40 };\n")
+    s.push("@id(\"allow-mcp-read\")\npermit (principal == \"agent:*\", action == \"mcp/read_resource\", resource == \"docs://**\") when { context.tenant == \"oss\" };\n")
+    s.push("@id(\"forbid-etc-paths\")\nforbid (principal == \"*\", action == \"fs/*\", resource == \"/etc/**\");\n")
+    s.push("@id(\"forbid-proc-paths\")\nforbid (principal == \"*\", action == \"fs/*\", resource == \"/proc/**\");\n")
+    s.push("@id(\"forbid-ssh-keys\")\nforbid (principal == \"*\", action == \"fs/*\", resource == \"**/.ssh/**\");\n")
+    s.push("@id(\"forbid-pem-keys\")\nforbid (principal == \"*\", action == \"fs/*\", resource == \"**/*.pem\");\n")
+    s.push("@id(\"forbid-terminal-wget\")\nforbid (principal == \"*\", action == \"terminal/*\", resource == \"wget\");\n")
+    s.push("@id(\"forbid-terminal-powershell\")\nforbid (principal == \"*\", action == \"terminal/*\", resource == \"powershell\");\n")
+    s.push("@id(\"forbid-high-risk\")\nforbid (principal == \"*\", action == \"*\", resource == \"*\") when { context.risk_score >= 90 || context.untrusted };\n")
+    s
+}
+
+// ============================================================================
+// JSON Serialization & Deserialization Bridge (Zero-Import WASM + CLI)
+// ============================================================================
+
+fn write_json_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {
+    out.push_byte(91u8) // '['
+    let i: u64 = 0u64
+    while i < items.len() {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        std.json.push_str(mut out, items[i])
+        i += 1u64
+    }
+    out.push_byte(93u8) // ']'
+}
+
+pub fn encode_decision_report_json(report: DecisionReport, mut out: std.bytes.Bytes) {
+    out.push_str("{\"ok\":true,\"effect\":")
+    match report.effect {
+        .Allow => out.push_str("\"Allow\"")
+        .Deny => out.push_str("\"Deny\"")
+    }
+    out.push_str(",\"matched_permits\":")
+    write_json_str_array(mut out, report.matched_permits)
+    out.push_str(",\"matched_forbids\":")
+    write_json_str_array(mut out, report.matched_forbids)
+    out.push_str(",\"reason\":")
+    std.json.push_str(mut out, report.reason)
+    out.push_str(",\"rules_evaluated\":")
+    out.push_u64(report.rules_evaluated)
+    out.push_byte(125u8) // '}'
+}
+
+pub fn encode_lint_report_json(report: LintReport, mut out: std.bytes.Bytes) {
+    out.push_str("{\"ok\":true,\"rule_count\":")
+    out.push_u64(report.rule_count)
+    out.push_str(",\"permit_count\":")
+    out.push_u64(report.permit_count)
+    out.push_str(",\"forbid_count\":")
+    out.push_u64(report.forbid_count)
+    out.push_str(",\"has_errors\":")
+    if report.has_errors { out.push_str("true") } else { out.push_str("false") }
+    out.push_str(",\"has_warnings\":")
+    if report.has_warnings { out.push_str("true") } else { out.push_str("false") }
+    out.push_str(",\"findings\":[")
+    let i: u64 = 0u64
+    while i < report.findings.len() {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        let f = report.findings[i].clone()
+        out.push_str("{\"code\":")
+        std.json.push_str(mut out, f.code)
+        out.push_str(",\"severity\":")
+        match f.severity {
+            .Error => out.push_str("\"error\"")
+            .Warning => out.push_str("\"warning\"")
+            .Info => out.push_str("\"info\"")
+        }
+        out.push_str(",\"rule_id\":")
+        std.json.push_str(mut out, f.rule_id)
+        out.push_str(",\"related_rule_id\":")
+        std.json.push_str(mut out, f.related_rule_id)
+        out.push_str(",\"message\":")
+        std.json.push_str(mut out, f.message)
+        out.push_byte(125u8)
+        i += 1u64
+    }
+    out.push_str("]}")
+}
+
+fn encode_error_json(kind: str, line: u64, column: u64, message: str, mut out: std.bytes.Bytes) {
+    out.push_str("{\"ok\":false,\"error\":{\"kind\":")
+    std.json.push_str(mut out, kind)
+    out.push_str(",\"line\":")
+    out.push_u64(line)
+    out.push_str(",\"column\":")
+    out.push_u64(column)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, message)
+    out.push_str("}}")
+}
+
+fn ensure_no_trailing_json(bytes: [u8]) fails { PolicyError } {
+    let end_cur = std.json.Cursor.new(bytes)
+    try {
+        end_cur.skip_value()?
+    } catch {
+        e => fail .InvalidJson { detail: e.format_in(bytes) }
+    }
+    if !end_cur.at_end() {
+        fail .InvalidJson { detail: "trailing non-whitespace characters after JSON payload" }
+    }
+}
+
+/// Strictly decodes a `PolicyRequest` JSON object fail-closed:
+/// - Requires non-empty string `principal`, `action`, and `resource`.
+/// - Rejects fractional/scientific/out-of-range numbers, `null`, arrays, and nested objects inside `context`.
+pub fn decode_request_from_cursor(req_cur: std.json.Cursor, src: [u8]) -> PolicyRequest fails { PolicyError } {
+    let root_kind = try { req_cur.kind()? } catch {
+        e => fail .InvalidJson { detail: e.format_in(src) }
+    }
+    if root_kind != .Object {
+        fail .InvalidJson { detail: "request must be a JSON object" }
+    }
+
+    let principal = try { req_cur.field("principal")?.as_str()? } catch {
+        e => fail .InvalidJson { detail: "missing or invalid 'principal' string: ${e.format_in(src)}" }
+    }
+    if principal.is_empty() {
+        fail .InvalidJson { detail: "'principal' must be a non-empty string" }
+    }
+
+    let action = try { req_cur.field("action")?.as_str()? } catch {
+        e => fail .InvalidJson { detail: "missing or invalid 'action' string: ${e.format_in(src)}" }
+    }
+    if action.is_empty() {
+        fail .InvalidJson { detail: "'action' must be a non-empty string" }
+    }
+
+    let resource = try { req_cur.field("resource")?.as_str()? } catch {
+        e => fail .InvalidJson { detail: "missing or invalid 'resource' string: ${e.format_in(src)}" }
+    }
+    if resource.is_empty() {
+        fail .InvalidJson { detail: "'resource' must be a non-empty string" }
+    }
+
+    let context: Vec<ContextEntry> = []
+    let maybe_ctx = try { req_cur.opt_field("context")? } catch {
+        e => fail .InvalidJson { detail: e.format_in(src) }
+    }
+    if maybe_ctx is .Some(ctx_cur) {
+        let ctx_kind = try { ctx_cur.kind()? } catch {
+            e => fail .InvalidJson { detail: e.format_in(src) }
+        }
+        if ctx_kind != .Object {
+            fail .InvalidJson { detail: "'context' must be a JSON object" }
+        }
+        let c = ctx_cur
+        while true {
+            let next_f = try { c.next_field()? } catch {
+                e => fail .InvalidJson { detail: e.format_in(src) }
+            }
+            let .Some(field) = next_f else { break }
+            let key = try { field.key_str()? } catch {
+                e => fail .InvalidJson { detail: e.format_in(src) }
+            }
+            let vcur = field.value
+            let k = try { vcur.kind()? } catch {
+                e => fail .InvalidJson { detail: e.format_in(src) }
+            }
+            match k {
+                .Str => {
+                    let s = try { vcur.as_str()? } catch {
+                        e => fail .InvalidJson { detail: e.format_in(src) }
+                    }
+                    context.push(ContextEntry { key, value: .Str { val: s } })
+                }
+                .Bool => {
+                    let b = try { vcur.as_bool()? } catch {
+                        e => fail .InvalidJson { detail: e.format_in(src) }
+                    }
+                    context.push(ContextEntry { key, value: .Bool { val: b } })
+                }
+                .Number => {
+                    // Fail closed on fractional/scientific/out-of-range numbers (never silently drop or truncate).
+                    let raw = try { vcur.raw()? } catch {
+                        e => fail .InvalidJson { detail: e.format_in(src) }
+                    }
+                    let is_exact_int = raw.len() > 0u64
+                    let ri: u64 = 0u64
+                    while ri < raw.len() {
+                        let rb = raw[ri]
+                        if rb == 46u8 || rb == 101u8 || rb == 69u8 {
+                            is_exact_int = false
+                            break
+                        }
+                        ri += 1u64
+                    }
+                    if !is_exact_int {
+                        fail .InvalidJson { detail: "context attribute '${key}' must be an exact 64-bit integer (fractional/scientific numbers rejected fail-closed)" }
+                    }
+                    let num = try { vcur.as_i64()? } catch {
+                        _ => fail .InvalidJson { detail: "context attribute '${key}' integer is out of 64-bit range (rejected fail-closed)" }
+                    }
+                    context.push(ContextEntry { key, value: .Int { val: num } })
+                }
+                .Null => fail .InvalidJson { detail: "context attribute '${key}' must not be null (rejected fail-closed)" }
+                .Array => fail .InvalidJson { detail: "context attribute '${key}' must not be an array (rejected fail-closed)" }
+                .Object => fail .InvalidJson { detail: "context attribute '${key}' must not be a nested object (rejected fail-closed)" }
+            }
+        }
+    }
+
+    PolicyRequest { principal, action, resource, context }
+}
+
+pub fn decode_request_json(json_text: str) -> PolicyRequest fails { PolicyError } {
+    let bytes: [u8] = json_text
+    ensure_no_trailing_json(bytes)?
+    let cur = std.json.Cursor.new(bytes)
+    decode_request_from_cursor(cur, bytes)?
+}
+
+/// Evaluates JSON payload `{"policy": "...", "request": {"principal": "...", "action": "...", "resource": "...", "context": {...}}}`.
+pub fn eval_policy_json_bytes(input: [u8], mut out: std.bytes.Bytes) {
+    let ok_root = try {
+        ensure_no_trailing_json(input)?
+        true
+    } catch {
+        PolicyError.InvalidJson { detail } => {
+            encode_error_json("json", 1u64, 1u64, detail, mut out)
+            false
+        }
+        PolicyError.Parse { line, column, message } => {
+            encode_error_json("parse", line, column, message, mut out)
+            false
+        }
+        PolicyError.ContextResolutionDenied { key } => {
+            encode_error_json("context", 1u64, 1u64, "context resolution denied: ${key}", mut out)
+            false
+        }
+    }
+    if !ok_root {
+        return
+    }
+    let cur = std.json.Cursor.new(input)
+    let policy_src = try { cur.field("policy")?.as_str()? } catch {
+        e => {
+            encode_error_json("json", 1u64, 1u64, "missing or invalid 'policy' string: ${e.format_in(input)}", mut out)
+            return
+        }
+    }
+    let req_cur = try { cur.field("request")? } catch {
+        e => {
+            encode_error_json("json", 1u64, 1u64, "missing or invalid 'request' object: ${e.format_in(input)}", mut out)
+            return
+        }
+    }
+    let req = try { decode_request_from_cursor(req_cur, input)? } catch {
+        PolicyError.InvalidJson { detail } => {
+            encode_error_json("json", 1u64, 1u64, detail, mut out)
+            return
+        }
+        PolicyError.Parse { line, column, message } => {
+            encode_error_json("parse", line, column, message, mut out)
+            return
+        }
+        PolicyError.ContextResolutionDenied { key } => {
+            encode_error_json("context", 1u64, 1u64, "context resolution denied: ${key}", mut out)
+            return
+        }
+    }
+    let policy = try { parse_policy(policy_src)? } catch {
+        PolicyParseError { line, column, message } => {
+            encode_error_json("parse", line, column, message, mut out)
+            return
+        }
+    }
+    let report = evaluate_policy(policy, req)
+    encode_decision_report_json(report, mut out)
+}
+
+/// Lints either raw policy DSL text or JSON `{"policy": "..."}`.
+pub fn lint_policy_json_bytes(input: [u8], mut out: std.bytes.Bytes) {
+    let text = try { std.text.from_utf8_slice(input)? } catch {
+        std.Malformed { .. } => {
+            encode_error_json("json", 1u64, 1u64, "invalid UTF-8 input", mut out)
+            return
+        }
+    }
+    let trimmed = text.trim()
+    let policy_src = if trimmed.starts_with("{") {
+        let ok_root = try {
+            ensure_no_trailing_json(input)?
+            true
+        } catch {
+            PolicyError.InvalidJson { detail } => {
+                encode_error_json("json", 1u64, 1u64, detail, mut out)
+                false
+            }
+            PolicyError.Parse { line, column, message } => {
+                encode_error_json("parse", line, column, message, mut out)
+                false
+            }
+            PolicyError.ContextResolutionDenied { key } => {
+                encode_error_json("context", 1u64, 1u64, "context resolution denied: ${key}", mut out)
+                false
+            }
+        }
+        if !ok_root {
+            return
+        }
+        let cur = std.json.Cursor.new(input)
+        try { cur.field("policy")?.as_str()? } catch {
+            e => {
+                encode_error_json("json", 1u64, 1u64, "invalid JSON payload for lint: ${e.format_in(input)}", mut out)
+                return
+            }
+        }
+    } else {
+        text
+    }
+    let policy = try { parse_policy(policy_src)? } catch {
+        PolicyParseError { line, column, message } => {
+            encode_error_json("parse", line, column, message, mut out)
+            return
+        }
+    }
+    let report = lint_policy(policy)
+    encode_lint_report_json(report, mut out)
+}
+
+// ============================================================================
+// Built-In `blood bench` Microbenchmarks (25-Rule Agent Firewall)
+// ============================================================================
+
+pub fn bench_eval_allow_25_rules(mut b: std.perf.Bencher) -> u64 {
+    let pol = try { parse_policy(benchmark_25_rule_policy_source())? } catch {
+        PolicyParseError { .. } => PolicySet { rules: [] }
+    }
+    let ctx: Vec<ContextEntry> = []
+    push_str_attr(mut ctx, "env", "dev")
+    push_int_attr(mut ctx, "risk_score", 15i64)
+    push_bool_attr(mut ctx, "readonly", false)
+    push_bool_attr(mut ctx, "untrusted", false)
+    let req = PolicyRequest {
+        principal: "agent:coder",
+        action: "fs/read_text_file",
+        resource: "/workspace/src/lib.blood",
+        context: ctx,
+    }
+    let acc: u64 = 0u64
+    while b.step() {
+        let rep = evaluate_policy(pol, req)
+        if rep.effect == .Allow {
+            acc = acc.wrapping_add(rep.rules_evaluated)
+        }
+    }
+    acc
+}
+
+pub fn bench_eval_forbid_override_25_rules(mut b: std.perf.Bencher) -> u64 {
+    let pol = try { parse_policy(benchmark_25_rule_policy_source())? } catch {
+        PolicyParseError { .. } => PolicySet { rules: [] }
+    }
+    let ctx: Vec<ContextEntry> = []
+    push_str_attr(mut ctx, "env", "dev")
+    push_int_attr(mut ctx, "risk_score", 10i64)
+    push_bool_attr(mut ctx, "untrusted", false)
+    let req = PolicyRequest {
+        principal: "agent:coder",
+        action: "fs/read_text_file",
+        resource: "/workspace/.env",
+        context: ctx,
+    }
+    let acc: u64 = 0u64
+    while b.step() {
+        let rep = evaluate_policy(pol, req)
+        if rep.effect == .Deny {
+            acc = acc.wrapping_add(rep.matched_forbids.len())
+        }
+    }
+    acc
+}
+
+pub fn bench_lint_25_rules(mut b: std.perf.Bencher) -> u64 {
+    let pol = try { parse_policy(benchmark_25_rule_policy_source())? } catch {
+        PolicyParseError { .. } => PolicySet { rules: [] }
+    }
+    let acc: u64 = 0u64
+    while b.step() {
+        let rep = lint_policy(pol)
+        acc = acc.wrapping_add(rep.rule_count)
+    }
+    acc
+}
+
+pub fn bench_parse_25_rules(mut b: std.perf.Bencher) -> u64 {
+    let src = benchmark_25_rule_policy_source()
+    let acc: u64 = 0u64
+    while b.step() {
+        let pol = try { parse_policy(src)? } catch {
+            PolicyParseError { .. } => PolicySet { rules: [] }
+        }
+        acc = acc.wrapping_add(pol.rules.len())
+    }
+    acc
+}

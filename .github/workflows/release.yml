@@ -1,0 +1,60 @@
+name: Release Binaries & WASM
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: blood-policy-cli-linux-x64
+          - os: macos-latest
+            artifact: blood-policy-cli-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Blood v0.0.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.28
+          if [ -x "$HOME/.blood/bin/blood" ]; then
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          elif [ -x "$HOME/.local/bin/blood" ]; then
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          else
+            echo "blood binary not found" >&2
+            exit 1
+          fi
+      - name: Test and build release CLI (+ WASM on Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood test --release
+          blood build policy_cli.main --release --opt 3 --lto full -o "${{ matrix.artifact }}"
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o blood_policy.wasm
+            shasum -a 256 "${{ matrix.artifact }}" blood_policy.wasm > "${{ matrix.artifact }}.sha256"
+          else
+            shasum -a 256 "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}
+            blood_policy.wasm
+            ${{ matrix.artifact }}.sha256
+          if-no-files-found: ignore

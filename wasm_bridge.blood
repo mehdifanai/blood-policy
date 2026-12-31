@@ -1,0 +1,37 @@
+namespace blood_policy_wasm
+
+/// Zero-import WASM C-ABI policy evaluator entrypoint.
+/// Input JSON: `{"policy": "...", "request": {"principal": "...", "action": "...", "resource": "...", "context": {...}}}`
+/// Output: writes JSON DecisionReport (or structured error JSON) into `out` and returns bytes written,
+/// or negative required length (`-n`) if `out` is too small.
+@export("policy_eval")
+pub fn policy_eval(input: [u8], mut out: [u8]) -> i32 {
+    let out_buf = std.bytes.Bytes.with_capacity(512u64)
+    blood_policy.eval_policy_json_bytes(input, mut out_buf)
+    let n = out_buf.len()
+    if n > out.len() {
+        return -(n.to_i32())
+    }
+    if n > 0u64 {
+        let _ = std.slice.copy_bytes(mut out, out_buf.view_of())
+    }
+    n.to_i32()
+}
+
+/// Zero-import WASM C-ABI static policy linter entrypoint.
+/// Input: raw Cedar-inspired policy DSL text OR JSON `{"policy": "..."}`.
+/// Output: writes JSON LintReport (or structured error JSON) into `out` and returns bytes written,
+/// or negative required length (`-n`) if `out` is too small.
+@export("policy_lint")
+pub fn policy_lint(input: [u8], mut out: [u8]) -> i32 {
+    let out_buf = std.bytes.Bytes.with_capacity(512u64)
+    blood_policy.lint_policy_json_bytes(input, mut out_buf)
+    let n = out_buf.len()
+    if n > out.len() {
+        return -(n.to_i32())
+    }
+    if n > 0u64 {
+        let _ = std.slice.copy_bytes(mut out, out_buf.view_of())
+    }
+    n.to_i32()
+}

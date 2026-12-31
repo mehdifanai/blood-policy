@@ -1,0 +1,25 @@
+# Compiled binaries and debug symbols
+*.exe
+*.pdb
+*.obj
+*.o
+*.lib
+*.exp
+*.ilk
+bench/policy_cli_blood*
+/policy_cli
+/policy_cli.exe
+
+# Blood local store / caches
+.blood/
+*.profraw
+*.profdata
+
+# Node / Python / OS temp files
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.env
+.env.*

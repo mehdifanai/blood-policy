@@ -1,0 +1,67 @@
+{
+  "version": "0.9.0",
+  "toolchain": "blood 0.0.28",
+  "platform": "Windows x64",
+  "policy_rules": 25,
+  "blood_bench_o3": {
+    "eval_allow_25_rules_ns": 778.3,
+    "eval_allow_25_rules_p95_ns": 801.6,
+    "eval_forbid_override_25_rules_ns": 739.3,
+    "eval_forbid_override_25_rules_p95_ns": 759.4,
+    "lint_25_rules_ns": 11887,
+    "parse_25_rules_ns": 16935,
+    "peak_rss_mib": 4.4
+  },
+  "preparsed_25_rule_eval": {
+    "blood_native": {
+      "iterations": 50000,
+      "allow_us": 0.82,
+      "allow_ops_per_sec": 1215102,
+      "forbid_us": 0.75,
+      "forbid_ops_per_sec": 1324507
+    },
+    "node_js": {
+      "runtime": "Node v24.24.0",
+      "iterations": 50000,
+      "allow_us": 2.79,
+      "allow_ops_per_sec": 357943,
+      "forbid_us": 2.54,
+      "forbid_ops_per_sec": 393350,
+      "blood_speedup_allow": 3.39,
+      "blood_speedup_forbid": 3.37
+    },
+    "python": {
+      "runtime": "Python 3.15.3",
+      "iterations": 25000,
+      "allow_us": 18.92,
+      "allow_ops_per_sec": 52846,
+      "forbid_us": 16.53,
+      "forbid_ops_per_sec": 60505,
+      "blood_speedup_allow": 22.99,
+      "blood_speedup_forbid": 21.89
+    }
+  },
+  "wasm_zero_import": {
+    "file": "docs/blood_policy.wasm",
+    "raw_bytes": 138463,
+    "raw_kib": 135.2,
+    "gzip_bytes": 56900,
+    "gzip_kib": 55.6,
+    "brotli_bytes": 47183,
+    "brotli_kib": 46.1,
+    "host_imports": 0,
+    "exports": ["policy_eval", "policy_lint", "blood_alloc", "blood_free"],
+    "compile_ms": 10.82,
+    "instantiate_ms": 0.14,
+    "cold_start_p50_ms": 0.51,
+    "eval_allow_json_parse_eval_mean_us": 53.23,
+    "eval_allow_json_parse_eval_p50_us": 51.4,
+    "eval_allow_json_parse_eval_ops_per_sec": 18787,
+    "eval_forbid_json_parse_eval_mean_us": 52.35,
+    "eval_forbid_json_parse_eval_p50_us": 50.7,
+    "eval_forbid_json_parse_eval_ops_per_sec": 19102,
+    "lint_25_rules_mean_us": 64.52,
+    "lint_25_rules_p50_us": 62.8,
+    "lint_25_rules_ops_per_sec": 15499
+  }
+}
