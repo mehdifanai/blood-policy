@@ -61,11 +61,10 @@ jobs:
           set -euo pipefail
           blood build --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o "$RUNNER_TEMP/blood_policy.wasm"
           node bench/bench_wasm.mjs "$RUNNER_TEMP/blood_policy.wasm" 500
-      - name: Verify CLI smoke test, peer scripts, and committed WASM conformance
+      - name: Verify CLI smoke test and peer scripts
         shell: bash
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/policy_cli" bench 10000
-          node bench/bench_wasm.mjs docs/blood_policy.wasm 500
           node bench/peer_node.mjs 10000
           python3 bench/peer_py.py 5000

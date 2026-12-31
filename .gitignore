@@ -12,6 +12,8 @@ bench/policy_cli_blood*
 
 # Blood local store / caches
 .blood/
+.blood-db/
+*.wasm
 *.profraw
 *.profdata
 
