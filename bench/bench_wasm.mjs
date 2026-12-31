@@ -182,6 +182,22 @@ const rTravCwd = JSON.parse(callWasm(policy_eval, JSON.stringify({
 if (!rEvilCwd.ok || rEvilCwd.effect !== "Deny" || !rTravCwd.ok || rTravCwd.effect !== "Deny" || !rTravCwd.matched_forbids.includes("forbid-terminal-cwd-traversal")) {
   throw new Error(`WASM cwd boundary check failed: evil=${JSON.stringify(rEvilCwd)} trav=${JSON.stringify(rTravCwd)}`);
 }
+// 13. Duplicate JSON keys (including Unicode-escaped keys) rejected fail-closed across eval & lint
+const dupCtxRaw = `{"policy":${JSON.stringify(BENCH_25_RULE_POLICY)},"request":{"principal":"agent:coder","action":"fs/read_text_file","resource":"/workspace/lib.blood","context":{"risk_score":10,"risk_score":95}}}`;
+const dupEscRaw = `{"policy":${JSON.stringify(BENCH_25_RULE_POLICY)},"request":{"principal":"agent:coder","action":"fs/read_text_file","\\u0072esource":"/workspace/lib.blood","resource":"/workspace/.env"}}`;
+const dupLintRaw = `{"policy":"@id(\\"p\\") permit (principal == \\"a\\", action == \\"b\\", resource == \\"c\\");","\\u0070olicy":""}`;
+const rDupCtx = JSON.parse(callWasm(policy_eval, dupCtxRaw));
+const rDupEsc = JSON.parse(callWasm(policy_eval, dupEscRaw));
+const rDupLint = JSON.parse(callWasm(policy_lint, dupLintRaw));
+if (rDupCtx.ok !== false || !rDupCtx.error?.message?.includes("duplicate JSON key")) {
+  throw new Error(`WASM duplicate context key check failed: ${JSON.stringify(rDupCtx)}`);
+}
+if (rDupEsc.ok !== false || !rDupEsc.error?.message?.includes("duplicate JSON key")) {
+  throw new Error(`WASM Unicode-escaped duplicate key check failed: ${JSON.stringify(rDupEsc)}`);
+}
+if (rDupLint.ok !== false || !rDupLint.error?.message?.includes("duplicate JSON key")) {
+  throw new Error(`WASM duplicate lint payload key check failed: ${JSON.stringify(rDupLint)}`);
+}
 
 // Cold-start measurement (15 runs)
 const coldSamples = [];
@@ -247,7 +263,7 @@ const results = {
   compile_ms: Number(compileMs.toFixed(2)),
   instantiate_ms: Number(instantiateMs.toFixed(2)),
   cold_start_p50_ms: Number(coldSamples[Math.floor(coldSamples.length * 0.5)].toFixed(2)),
-  conformance_checks_passed: 12,
+  conformance_checks_passed: 13,
   benchmarks: {
     eval_allow_25_rules_parse_and_eval_json: measure("allow", policy_eval, allowPayload),
     eval_forbid_25_rules_parse_and_eval_json: measure("forbid", policy_eval, forbidPayload),
